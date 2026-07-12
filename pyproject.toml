@@ -1,0 +1,27 @@
+[project]
+name = "diffusiongemma-prompt-builder"
+version = "0.1.0"
+description = "Five-node DiffusionGemma Director Assistant bridge for ComfyUI LTX workflows."
+requires-python = ">=3.11"
+dependencies = [
+    "accelerate>=1.14.0",
+    "comfy-kitchen>=0.2.10",
+    "jsonschema>=4.26.0",
+    "safetensors>=0.7.0",
+    "tqdm>=4.67.0",
+    "transformers>=5.12.1",
+]
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
+
+[project.urls]
+Repository = "https://github.com/exportAnything/ComfyUI-DiffusionGemmaPromptBuilder"
+"Bug Tracker" = "https://github.com/exportAnything/ComfyUI-DiffusionGemmaPromptBuilder/issues"
+
+[tool.comfy]
+PublisherId = "exportAnything"
+DisplayName = "DiffusionGemma Prompt Builder"
+requires-comfyui = ">=1.0.0"

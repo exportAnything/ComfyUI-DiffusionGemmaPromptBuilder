@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.agents/
+.codex/
+.git/
+.github/
+docs/
+temp/
+tmp/
+.DS_Store
+Thumbs.db
