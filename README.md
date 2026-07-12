@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="examples/assets/character_motion_transfer/diffusiongemma_ltx_character_demo.gif" alt="DiffusionGemma and LTX 2.3 character motion transfer demo" width="720">
+</p>
+
 # ComfyUI DiffusionGemma Prompt Builder
 
 Five DiffusionGemma Director Assistant nodes for ComfyUI workflows that use DiffusionGemma as a multimodal prompt writer, not as the image or video sampler.
@@ -49,6 +53,7 @@ The demo output is also included:
 
 ```text
 examples/assets/character_motion_transfer/diffusiongemma_ltx_character_demo.mp4
+examples/assets/character_motion_transfer/diffusiongemma_ltx_character_demo.gif
 ```
 
 ## Recommended Wiring
