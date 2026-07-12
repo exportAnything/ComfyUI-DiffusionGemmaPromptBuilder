@@ -2,6 +2,7 @@
 name = "diffusiongemma-prompt-builder"
 version = "0.1.0"
 description = "Five-node DiffusionGemma Director Assistant bridge for ComfyUI LTX workflows."
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
     "accelerate>=1.14.0",

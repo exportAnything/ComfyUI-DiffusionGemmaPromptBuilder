@@ -1,3 +1,6 @@
+# Copyright (c) 2026 exportAnything. All rights reserved.
+# SPDX-License-Identifier: MIT
+
 import argparse
 import copy
 import json

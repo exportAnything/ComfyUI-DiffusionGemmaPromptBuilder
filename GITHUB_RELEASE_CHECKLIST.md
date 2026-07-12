@@ -12,7 +12,7 @@ Use this checklist before pushing the node pack to a standalone GitHub repo.
 
 1. Confirm the GitHub repo URL in `pyproject.toml`.
 2. Confirm the Comfy Registry publisher id in `pyproject.toml` if you plan to publish through the Registry.
-3. Add a `LICENSE` file before public release if you want users to have explicit reuse rights.
+3. Confirm `LICENSE` and the Python copyright headers still match the intended copyright holder and release policy.
 4. Run `C:\ComfyUI\.venv\Scripts\python.exe scripts\smoke_prompt_builder.py`.
 5. Run `C:\ComfyUI\.venv\Scripts\python.exe proof_gates.py --model-path C:\ComfyUI\models\LLM\diffusiongemma-26B-A4B-it-NVFP4`.
 6. Fresh-install the repo in a clean ComfyUI custom-nodes folder and confirm the five nodes appear.

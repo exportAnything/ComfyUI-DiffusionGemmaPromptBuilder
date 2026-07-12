@@ -194,4 +194,6 @@ The current GitHub repository URL in metadata is:
 https://github.com/exportAnything/ComfyUI-DiffusionGemmaPromptBuilder
 ```
 
-Add a `LICENSE` file before public release if you want users to have explicit reuse rights.
+## License
+
+MIT License. See `LICENSE`.
