@@ -23,6 +23,6 @@ Repository = "https://github.com/exportAnything/ComfyUI-DiffusionGemmaPromptBuil
 "Bug Tracker" = "https://github.com/exportAnything/ComfyUI-DiffusionGemmaPromptBuilder/issues"
 
 [tool.comfy]
-PublisherId = "exportAnything"
+PublisherId = "exportanything"
 DisplayName = "DiffusionGemma Prompt Builder"
 requires-comfyui = ">=1.0.0"

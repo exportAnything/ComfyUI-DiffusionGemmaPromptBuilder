@@ -9,5 +9,14 @@ __pycache__/
 docs/
 temp/
 tmp/
+
+# Keep GitHub demo media out of the Comfy Registry install archive.
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.avi
+*.gif
+
 .DS_Store
 Thumbs.db

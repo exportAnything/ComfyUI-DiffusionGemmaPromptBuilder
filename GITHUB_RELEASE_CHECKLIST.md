@@ -17,6 +17,7 @@ Use this checklist before pushing the node pack to a standalone GitHub repo.
 5. Run `C:\ComfyUI\.venv\Scripts\python.exe proof_gates.py --model-path C:\ComfyUI\models\LLM\diffusiongemma-26B-A4B-it-NVFP4`.
 6. Fresh-install the repo in a clean ComfyUI custom-nodes folder and confirm the five nodes appear.
 7. Copy `examples/assets/character_motion_transfer` to `ComfyUI/input/character_motion_transfer` and load the example workflow.
+8. Confirm `.comfyignore` excludes `*.mp4` and `*.gif` before publishing to the Comfy Registry.
 
 ## Files To Include
 
@@ -28,6 +29,7 @@ Use this checklist before pushing the node pack to a standalone GitHub repo.
 - `pyproject.toml`
 - `.gitignore`
 - `.comfyignore`
+- `.github/workflows/publish_action.yml`
 - `web/`
 - `schemas/`
 - `scripts/`
