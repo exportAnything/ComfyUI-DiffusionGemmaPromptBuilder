@@ -13,6 +13,7 @@
         {"type": "object"}
       ]
     },
+    "minimax_h3_prompt": {"type": "string"},
     "negative_prompt": {"type": "string"},
     "scene_segments": {
       "type": "array",
