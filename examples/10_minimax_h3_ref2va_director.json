@@ -1,8 +1,8 @@
 {
   "id": "b2a0a20e-8a76-4d91-90a5-2dce9c0f2a10",
   "revision": 0,
-  "last_node_id": 151,
-  "last_link_id": 42,
+  "last_node_id": 152,
+  "last_link_id": 43,
   "nodes": [
     {
       "id": 116,
@@ -317,7 +317,7 @@
         "Node name for S&R": "DiffusionGemmaH3ReferenceContext"
       },
       "widgets_values": [
-        "<Picture 1>: protagonist identity, face, body, silhouette, colors, wardrobe, accessories, and distinguishing traits; preserve exactly across every shot; this is a full-sequence reference, not a first or last frame.\n<Picture 2>: town-square environment, late-1800s spaghetti-western production design, palette, lighting, and 2D animation style; do not copy any pictured person or creature identity; this is a full-sequence reference, not a keyframe.",
+        "<Picture 1>: [dg:identity,appearance,color] protagonist identity, face, body, silhouette, colors, wardrobe, accessories, and distinguishing traits; preserve exactly across every shot; this is a full-sequence reference, not a first or last frame.\n<Picture 2>: [dg:environment,lighting,color,composition] town-square environment, late-1800s spaghetti-western production design, palette, lighting, and 2D animation style; do not copy any pictured person or creature identity; this is a full-sequence reference, not a keyframe.",
         1,
         60,
         60,
@@ -328,14 +328,14 @@
     },
     {
       "id": 144,
-      "type": "DiffusionGemmaTargetProfile",
+      "type": "DiffusionGemmaMiniMaxH3TargetProfile",
       "pos": [
         1120,
         380
       ],
       "size": [
         470,
-        590
+        620
       ],
       "flags": {},
       "order": 8,
@@ -367,21 +367,20 @@
         }
       ],
       "properties": {
-        "Node name for S&R": "DiffusionGemmaTargetProfile"
+        "Node name for S&R": "DiffusionGemmaMiniMaxH3TargetProfile"
       },
       "widgets_values": [
-        "minimax_h3",
+        "ref2va",
+        20,
         "auto_scene_audio",
         "",
-        20,
-        "",
-        "16:9",
-        "",
-        "",
-        false,
         "auto",
+        12,
+        "auto",
+        2,
         "",
-        "ref2va"
+        "auto",
+        ""
       ],
       "title": "5. MiniMax-H3 Ref2VA target profile"
     },
@@ -414,6 +413,12 @@
           "name": "target_profile_config",
           "type": "DG_TARGET_PROFILE_CONFIG",
           "link": 7
+        },
+        {
+          "name": "grounding_guard_config",
+          "shape": 7,
+          "type": "DG_GROUNDING_GUARD_CONFIG",
+          "link": 43
         }
       ],
       "outputs": [
@@ -436,6 +441,16 @@
           "name": "metadata_json",
           "type": "STRING",
           "links": null
+        },
+        {
+          "name": "grounding_status",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "grounding_report_json",
+          "type": "STRING",
+          "links": null
         }
       ],
       "properties": {
@@ -446,9 +461,59 @@
         "cinematic",
         0.7,
         "on",
-        2048
+        2048,
+        "reuse"
       ],
       "title": "6. Write strict H3 Ref2VA prompt"
+    },
+    {
+      "id": 152,
+      "type": "DiffusionGemmaGroundingGuardSettings",
+      "pos": [
+        1660,
+        640
+      ],
+      "size": [
+        470,
+        290
+      ],
+      "flags": {},
+      "order": 30,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "external_evidence_json",
+          "shape": 7,
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "grounding_guard_config",
+          "type": "DG_GROUNDING_GUARD_CONFIG",
+          "links": [43]
+        },
+        {
+          "name": "config_json",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "DiffusionGemmaGroundingGuardSettings"
+      },
+      "widgets_values": [
+        "strict",
+        true,
+        "checkpoint_defaults",
+        0,
+        "fixed",
+        false,
+        "diffusiongemma_grounding",
+        "auto"
+      ],
+      "title": "5. Strict Grounding Guard"
     },
     {
       "id": 146,
@@ -1779,6 +1844,14 @@
       136,
       9,
       "STRING"
+    ],
+    [
+      43,
+      152,
+      0,
+      145,
+      3,
+      "DG_GROUNDING_GUARD_CONFIG"
     ]
   ],
   "groups": [

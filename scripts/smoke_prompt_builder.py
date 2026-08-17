@@ -86,12 +86,16 @@ def _assert_blocked(result, expected_reason: str):
 
 
 def test_readiness_gates():
-    ready = _split(_packet("A red kite rises over a windy beach at sunset."))
+    ready = _split(
+        _packet(
+            "In a wide shot, the camera remains static at eye level as a red kite rises over a windy beach at sunset."
+        )
+    )
     _assert_ready(ready)
 
     segmented = _split(
         _packet(
-            "Segmented shot.",
+            "In a medium shot, the camera remains static at eye level as two simple beats unfold.",
             segments=[
                 {"index": 0, "duration_seconds": 2, "prompt": "First beat."},
                 {"index": 1, "duration_seconds": 3, "prompt": "Second beat."},
@@ -133,7 +137,13 @@ def test_readiness_gates():
             "visual_description": "daylight exterior",
         }
     }
-    night_ready = _split(_packet("Nighttime neon street scene from a locked-off static camera.", model_media), night_context)
+    night_ready = _split(
+        _packet(
+            "In a wide shot from an eye-level front view, the camera remains locked and static on a nighttime neon street scene.",
+            model_media,
+        ),
+        night_context,
+    )
     _assert_ready(night_ready)
     night_metadata = _metadata(night_ready)
     assert "Nighttime" in night_metadata["media"]["visual_description"], night_metadata
@@ -244,8 +254,12 @@ def test_minimax_h3_contract_and_splitter_compatibility():
         "resolution_height",
         "ready_for_generation",
     )
-    assert dg.DiffusionGemmaJSONSplitter.RETURN_NAMES[13] == "minimax_h3_prompt"
-    assert len(result) == 14, result
+    assert dg.DiffusionGemmaJSONSplitter.RETURN_NAMES[13:] == (
+        "minimax_h3_prompt",
+        "candidate_ltx_prompt",
+        "candidate_negative_prompt",
+    )
+    assert len(result) == 16, result
     assert result[13] == h3_prompt, result[13]
     assert "\n\noverall_soundscape:" in result[13], result[13]
     assert "\n\nnon_diegetic_music:" in result[13], result[13]
@@ -254,6 +268,8 @@ def test_minimax_h3_contract_and_splitter_compatibility():
     assert result[2] == "", result[2]
     assert result[8] is True, _metadata(result)
     assert result[12] is True, _metadata(result)
+    assert result[14] == "", result[14]
+    assert result[15] == "", result[15]
 
     model_style_h3_prompt = (
         "[Shot 1] A low-angle tracking shot follows a runner across a rain-darkened rooftop. "
@@ -622,6 +638,27 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     )
     assert colon_reasons == [], colon_reasons
 
+    missing_n_music_heading = colon_subject_prompt.replace(
+        "non_diegetic_music:",
+        "on_diegetic_music:",
+        1,
+    )
+    missing_n_music_repaired = dg._repair_minimax_h3_ref2va_structure(
+        missing_n_music_heading,
+        user_prompt,
+        manifest,
+        8.0,
+    )
+    assert missing_n_music_repaired == colon_subject_prompt, missing_n_music_repaired
+    assert dg._minimax_h3_ref2va_validation_reasons(
+        missing_n_music_repaired,
+        8.0,
+        user_prompt,
+        "auto_scene_audio",
+        8000,
+        manifest,
+    ) == []
+
     no_colon_headings = colon_subject_prompt
     for field_name in dg._MINIMAX_H3_REF_FIELDS:
         no_colon_headings = no_colon_headings.replace(f"{field_name}:\n", f"{field_name}\n", 1)
@@ -721,7 +758,7 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     assert canonical_repaired_sections["summary"].startswith("[reference generation] ")
     assert "[Shot 1] At " not in canonical_repaired_sections["detailed_description"]
     assert "[Shot 2] At 00:06.000, the camera cuts to a locked wide view" in canonical_repaired_sections["detailed_description"]
-    assert "the camera cuts to a static wide view as The camera quick cuts" not in canonical_repaired_sections["detailed_description"]
+    assert "the shot cuts to: The camera quick cuts" not in canonical_repaired_sections["detailed_description"]
 
     valid_cut_malformed = malformed_prompt.replace(
         "The camera eases to a static hold. The final frame holds ",
@@ -729,7 +766,7 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
         "beside the parapet. The final frame holds ",
     )
     valid_cut_repaired = dg._repair_minimax_h3_ref2va_structure(valid_cut_malformed, user_prompt, manifest)
-    assert "the camera cuts to a static wide view as the camera cuts to" not in valid_cut_repaired.lower()
+    assert "the shot cuts to: the camera cuts to" not in valid_cut_repaired.lower()
     assert valid_cut_repaired.count("[Shot 2] At 00:06.000, the camera cuts to") == 1, valid_cut_repaired
 
     unlabeled_manifest = (
@@ -778,7 +815,7 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     assert "2D hand-drawn cel animation" in unlabeled_sections["detailed_description"]
     assert "[Shot 1] At " not in unlabeled_sections["detailed_description"]
     assert "[Shot 2] At 00:06.000, the camera cuts to a close-up" in unlabeled_sections["detailed_description"]
-    assert "[Shot 3] At 00:12.000, the camera cuts to a static wide view as the action explodes" in unlabeled_sections["detailed_description"]
+    assert "[Shot 3] At 00:12.000, the shot cuts to: The action explodes" in unlabeled_sections["detailed_description"]
     unlabeled_reasons = dg._minimax_h3_ref2va_validation_reasons(
         unlabeled_repaired,
         20.0,
@@ -822,7 +859,7 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
         "falls across the face.\n\n"
         "[Shot 2] At 00:05.000, a quick cut to a wide shot shows <Subject 2> standing at the end of the street. <Subject 2> draws a "
         "spectral, glowing energy-weapon. The camera pans rapidly between <Subject 1> and <Subject 2> to build tension.\n\n"
-        "[Shot 3] At 00:10.000, the duel begins. <Subject 1> lunges forward with superhuman speed, the pink dress fluttering. "
+        "[Shot 3] At 00:10.000, the duel begins in a medium tracking shot. <Subject 1> lunges forward with superhuman speed, the pink dress fluttering. "
         "<Subject 2> fires a blast of dark energy. <Subject 1> dodges with a roll, sending up clouds of dust from the <Subject 3> "
         "ground.\n\n"
         "[Shot 4] At 00:15.000, <Subject 1> leaps into the air, delivering a powerful strike to <Subject 2>. The impact creates a "
@@ -833,7 +870,7 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
         "The whistling wind, the creak of wooden signs, heavy boots sliding on dirt, the hum of energy blasts, and a sharp thud upon "
         "impact.\n\n"
         "non_diegetic_music\n"
-        "/A"
+        "N/A"
     )
     reported_repaired = dg._repair_minimax_h3_ref2va_structure(
         reported_no_colon_prompt,
@@ -848,7 +885,7 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     assert "2D hand-drawn cel animation" in reported_sections["detailed_description"]
     assert "[Shot 1] At " not in reported_sections["detailed_description"]
     assert "[Shot 2] At 00:05.000, the camera cuts to a wide shot" in reported_sections["detailed_description"]
-    assert "[Shot 3] At 00:10.000, the camera cuts to a static wide view as the duel begins" in reported_sections["detailed_description"]
+    assert "[Shot 3] At 00:10.000, the shot cuts to: the duel begins" in reported_sections["detailed_description"]
     reported_reasons = dg._minimax_h3_ref2va_validation_reasons(
         reported_repaired,
         20.0,
@@ -1024,12 +1061,12 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
             1,
         )
         .replace(
-            "[Shot 3] At 00:12.000, the camera cuts to ",
+            "[Shot 3] At 00:12.000, the shot cuts to: ",
             "[Shot 3] 00:12-00:17: ",
             1,
         )
         .replace(
-            "[Shot 4] At 00:17.000, the camera cuts to ",
+            "[Shot 4] At 00:17.000, the shot cuts to: ",
             "[Shot 4] 00:17-00:20: ",
             1,
         )
@@ -1060,12 +1097,12 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
             1,
         )
         .replace(
-            "[Shot 3] At 00:12.000, the camera cuts to ",
+            "[Shot 3] At 00:12.000, the shot cuts to: ",
             "[Shot 3] (12:00-17:00): ",
             1,
         )
         .replace(
-            "[Shot 4] At 00:17.000, the camera cuts to ",
+            "[Shot 4] At 00:17.000, the shot cuts to: ",
             "[Shot 4] (17:00-20:00): ",
             1,
         )
@@ -1087,6 +1124,64 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
         8000,
         unlabeled_manifest,
     ) == []
+    decimal_seconds_range_prompt = (
+        valid_retry_prompt.replace("[Shot 1] ", "[Shot 1] 0.0s-6.0s: ", 1)
+        .replace(
+            "[Shot 2] At 00:06.000, the camera cuts to ",
+            "[Shot 2] 6.0-12.0s: ",
+            1,
+        )
+        .replace(
+            "[Shot 3] At 00:12.000, the shot cuts to: ",
+            "[Shot 3] 12.0s-17.0s: ",
+            1,
+        )
+        .replace(
+            "[Shot 4] At 00:17.000, the shot cuts to: ",
+            "[Shot 4] 17-20s: ",
+            1,
+        )
+    )
+    decimal_seconds_range_repaired = dg._repair_minimax_h3_ref2va_structure(
+        decimal_seconds_range_prompt,
+        unlabeled_user_prompt,
+        unlabeled_manifest,
+        20.0,
+    )
+    assert "[Shot 1] 0.0s-6.0s" not in decimal_seconds_range_repaired
+    assert "[Shot 2] At 00:06.000, the camera cuts to" in decimal_seconds_range_repaired
+    assert "[Shot 4] At 00:17.000, the camera cuts to" in decimal_seconds_range_repaired
+    assert dg._minimax_h3_ref2va_validation_reasons(
+        decimal_seconds_range_repaired,
+        20.0,
+        unlabeled_user_prompt,
+        "auto_scene_audio",
+        8000,
+        unlabeled_manifest,
+    ) == []
+
+    unsafe_decimal_range_prompt = decimal_seconds_range_prompt.replace(
+        "[Shot 2] 6.0-12.0s:",
+        "[Shot 2] 7.0-21.0s:",
+        1,
+    )
+    unsafe_decimal_range_repaired = dg._repair_minimax_h3_ref2va_structure(
+        unsafe_decimal_range_prompt,
+        unlabeled_user_prompt,
+        unlabeled_manifest,
+        20.0,
+    )
+    assert "[Shot 2] 7.0-21.0s:" in unsafe_decimal_range_repaired
+    unsafe_decimal_reasons = dg._minimax_h3_ref2va_validation_reasons(
+        unsafe_decimal_range_repaired,
+        20.0,
+        unlabeled_user_prompt,
+        "auto_scene_audio",
+        8000,
+        unlabeled_manifest,
+    )
+    assert "minimax_h3_noncanonical_time_range" in unsafe_decimal_reasons
+    assert "minimax_h3_cut_timestamp_invalid" in unsafe_decimal_reasons
     malformed_retry_prompt = (
         f"subject_definitions:\n{unlabeled_sections['subject_definitions']}\n\n"
         f"summary:\n{unlabeled_sections['summary']}\n\n"
@@ -1198,6 +1293,26 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     malformed_response = refinement_response(malformed_retry_prompt)
     valid_response = refinement_response(valid_retry_prompt)
     range_response = refinement_response(range_retry_prompt)
+    mode_mismatch_prompt = (
+        f"integrated_multimodal_description:\n{unlabeled_sections['detailed_description']}\n\n"
+        f"overall_soundscape:\n{unlabeled_sections['overall_soundscape']}\n\n"
+        f"on_diegetic_music:\n{unlabeled_sections['non_diegetic_music']}"
+    )
+    improving_retry_prompt = unlabeled_repaired.replace(
+        "2D hand-drawn cel animation",
+        "2D hand-drawn cel animation with stable ink contours",
+        1,
+    )
+    improving_reasons = dg._minimax_h3_ref2va_validation_reasons(
+        improving_retry_prompt,
+        20.0,
+        unlabeled_user_prompt,
+        "auto_scene_audio",
+        8000,
+        unlabeled_manifest,
+    )
+    assert improving_reasons, improving_retry_prompt
+    assert not set(improving_reasons).intersection(dg._MINIMAX_H3_CATASTROPHIC_STRUCTURE_REASONS), improving_reasons
     range_first_pass, range_first_pass_prompts = run_refinement([initial_response, range_response])
     assert len(range_first_pass_prompts) == 2, len(range_first_pass_prompts)
     assert range_first_pass[0]["minimax_h3_prompt"] == range_retry_repaired
@@ -1211,12 +1326,28 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     assert first_pass_refinement["accepted_attempt"] == 1, first_pass_refinement
     assert "retry_attempted" not in first_pass_refinement, first_pass_refinement
 
+    improving_success, improving_success_prompts = run_refinement(
+        [
+            refinement_response(mode_mismatch_prompt),
+            refinement_response(improving_retry_prompt),
+            valid_response,
+        ]
+    )
+    assert len(improving_success_prompts) == 3, len(improving_success_prompts)
+    assert "stable ink contours" in improving_success_prompts[2]
+    assert "\\non_diegetic_music:" not in improving_success_prompts[2]
+    assert "minimax_h3_ref_missing_subject_definitions" not in improving_success_prompts[2]
+    assert improving_success[6]["ready_for_generation"] is True, improving_success[6]
+    improving_success_refinement = improving_success[6]["minimax_h3_refinement"]
+    assert improving_success_refinement["retry_base"] == "attempt_1", improving_success_refinement
+    assert improving_success_refinement["attempts"][0]["selected_as_retry_base"] is True
+
     retry_success, retry_success_prompts = run_refinement([initial_response, malformed_response, valid_response])
     assert len(retry_success_prompts) == 3, len(retry_success_prompts)
     assert "This is the one bounded retry" in retry_success_prompts[2]
     assert "The shockwave crosses the street and blows dust backward" in retry_success_prompts[2]
     assert "minimax_h3_battle_result_missing" in retry_success_prompts[2]
-    assert "minimax_h3_ref_detailed_description_short" in retry_success_prompts[2]
+    assert "minimax_h3_ref_detailed_description_short" not in retry_success_prompts[2]
     assert retry_success[0]["minimax_h3_prompt"] == valid_retry_prompt
     assert retry_success[6]["ready_for_generation"] is True, retry_success[6]
     success_refinement = retry_success[6]["minimax_h3_refinement"]
@@ -1232,6 +1363,46 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     failure_refinement = retry_failure[6]["minimax_h3_refinement"]
     assert failure_refinement["accepted"] is False, failure_refinement
     assert len(failure_refinement["attempts"]) == 2, failure_refinement
+    assert failure_refinement["best_candidate_attempt"] == 0, failure_refinement
+
+    improving_failure, _improving_failure_prompts = run_refinement(
+        [
+            refinement_response(mode_mismatch_prompt),
+            refinement_response(improving_retry_prompt),
+            malformed_response,
+        ]
+    )
+    assert improving_failure[6]["ready_for_generation"] is False, improving_failure[6]
+    improving_failure_refinement = improving_failure[6]["minimax_h3_refinement"]
+    assert improving_failure_refinement["best_candidate_attempt"] == 1, improving_failure_refinement
+    assert improving_failure_refinement["candidate_reasons"] == improving_reasons, improving_failure_refinement
+    assert improving_failure_refinement["last_candidate_reasons"] != improving_reasons, improving_failure_refinement
+    assert improving_failure_refinement["attempts"][0]["selected_as_retry_base"] is True
+
+    semantic_rank = dg._minimax_h3_refinement_candidate_rank(
+        colon_subject_prompt,
+        [
+            "minimax_h3_shot_camera_unspecified",
+            "minimax_h3_requested_final_hold_missing",
+            "minimax_h3_unresolved_final_state",
+            "minimax_h3_battle_result_missing",
+            "minimax_h3_orphaned_sound_event",
+        ],
+        True,
+    )
+    incomplete_rank = dg._minimax_h3_refinement_candidate_rank(
+        "subject_definitions:\npartial",
+        [
+            "minimax_h3_ref_missing_summary",
+            "minimax_h3_ref_missing_retention_analysis",
+            "minimax_h3_ref_missing_detailed_description",
+            "minimax_h3_ref_missing_overall_soundscape",
+        ],
+        True,
+    )
+    assert semantic_rank < incomplete_rank, (semantic_rank, incomplete_rank)
+    assert dg._minimax_h3_refinement_candidate_rank(colon_subject_prompt, [], False) > semantic_rank
+    assert dg._minimax_h3_refinement_candidate_rank(colon_subject_prompt, [], True, "salvaged") > semantic_rank
 
     exception_failure, exception_prompts = run_refinement([initial_response, RuntimeError("mock refinement failure")])
     assert len(exception_prompts) == 2, len(exception_prompts)
@@ -1516,6 +1687,207 @@ def test_ltx_camera_choreography_contract():
         "do not invent one",
     ):
         assert phrase in lowered, phrase
+
+
+def test_ltx_speech_boundary_contract():
+    audio_guidance = (
+        'Deep off-screen narrator, exact words only: "The truth never stays buried forever." No other speech.'
+    )
+    prompt = dg._build_model_prompt(
+        'A deep off-screen voice whispers, "The truth never stays buried forever." The camera widens after the line.',
+        dg.DEFAULT_MASTER_PROMPT,
+        "ltx",
+        {
+            "source": "text",
+            "duration_seconds": 15,
+            "visual_grounding_mode": "none",
+        },
+        audio_mode="explicit_sound_design",
+        audio_guidance=audio_guidance,
+        creativity_mode="cinematic",
+        creative_strength=0.2,
+        thinking_mode="off",
+    )
+    lowered = prompt.lower()
+    for phrase in (
+        "identify the speaker or off-screen narrator and delivery",
+        "preserve any user-supplied wording verbatim",
+        "only the exact intelligible words intended to be heard",
+        "balanced straight double quotation marks",
+        "no intervening whitespace",
+        "visible subjects do not speak",
+        "describe every requested closing visual beat before the final voiceover attribution",
+        "exact quoted words the final non-whitespace characters of the entire prompt",
+        "never append a speech-stop sentence",
+        "any other prose after that final closing quotation mark",
+    ):
+        assert phrase in lowered, phrase
+    assert f"Audio guidance: {dg._audio_guidance_text(audio_guidance)}" in prompt
+
+    correctly_closed = 'A narrator whispers, "The truth never stays buried forever." The camera widens.'
+    assert dg._sanitize_prompt_text(correctly_closed) == correctly_closed
+    single_quoted = "A narrator whispers, 'The truth never stays buried forever.' The camera widens."
+    assert dg._sanitize_prompt_text(single_quoted) == single_quoted
+    curly_quoted = "A narrator whispers, “The truth never stays buried forever.” The camera widens."
+    assert dg._sanitize_prompt_text(curly_quoted) == curly_quoted
+    missing_opening_space = 'A narrator says:"Stay back."'
+    assert dg._sanitize_prompt_text(missing_opening_space) == 'A narrator says: "Stay back."'
+
+    unsafe = (
+        'A medium shot at eye level opens on a dark corridor, with the camera holding static. '
+        'A score swells while a deep, ominous off-screen voiceover intones, '
+        '"The truth never stays buried forever. " The shot ends on a medium shot at eye level, '
+        "the camera holding static against the darkness as the light suddenly cuts to black."
+    )
+    repaired, report = dg._repair_ltx_exact_voiceover_boundary(
+        unsafe,
+        audio_guidance,
+    )
+    terminal_quote = '"The truth never stays buried forever."'
+    assert report["applied"] is True, report
+    assert report["status"] == "repaired", report
+    assert repaired.endswith(terminal_quote), repaired
+    assert repaired.count(terminal_quote) == 1, repaired
+    assert "The shot ends on a medium shot" in repaired, repaired
+    assert repaired.index("The shot ends on a medium shot") < repaired.index(terminal_quote), repaired
+    assert dg._ltx_exact_voiceover_validation_reasons(
+        unsafe,
+        "explicit_sound_design",
+        audio_guidance,
+    ) == ["ltx_exact_voiceover_not_terminal"]
+    assert not dg._ltx_exact_voiceover_validation_reasons(
+        repaired,
+        "explicit_sound_design",
+        audio_guidance,
+    )
+    already_safe, safe_report = dg._repair_ltx_exact_voiceover_boundary(
+        repaired,
+        audio_guidance,
+    )
+    assert already_safe == repaired
+    assert safe_report["status"] == "already_terminal", safe_report
+
+    target = dg.TargetProfileConfig(
+        target_profile="ltx",
+        audio_mode="explicit_sound_design",
+        audio_guidance=audio_guidance,
+        target_duration_seconds=15.0,
+    )
+    split_result = _split(
+        _packet(
+            unsafe,
+            segments=[
+                {
+                    "index": 0,
+                    "duration_seconds": 15.0,
+                    "prompt": unsafe,
+                }
+            ],
+        ),
+        context=dg.GemmaContext(
+            user_prompt="A cinematic thriller teaser with one exact closing voiceover.",
+            source="text",
+            media_metadata={"source": "text", "duration_seconds": 15.0},
+        ),
+        target=target,
+    )
+    assert split_result[0] == repaired, split_result[0]
+    assert split_result[8] is True, _metadata(split_result)
+    assert split_result[12] is True, _metadata(split_result)
+    split_metadata = _metadata(split_result)
+    assert split_metadata["ltx_exact_voiceover_boundary"]["applied"] is True, split_metadata
+    rebuilt_segments = json.loads(split_result[5])
+    assert rebuilt_segments, rebuilt_segments
+    assert repaired != unsafe, repaired
+    assert unsafe not in json.dumps(rebuilt_segments), rebuilt_segments
+    assert rebuilt_segments[-1]["prompt"].endswith(terminal_quote), rebuilt_segments
+
+    # The main request is also an authoritative speech source when Audio
+    # guidance is blank, which is common in simpler LTX workflows.
+    user_request = (
+        "A deep, ominous off-screen voiceover whispers, "
+        "'The truth never stays buried forever.' The shot cuts to black."
+    )
+    fallback_repaired, fallback_report = dg._repair_ltx_exact_voiceover_boundary(
+        unsafe,
+        "",
+        request_text=user_request,
+    )
+    assert fallback_report["applied"] is True, fallback_report
+    assert fallback_report["source"] == "context.user_prompt", fallback_report
+    assert fallback_repaired.endswith(terminal_quote), fallback_repaired
+
+    visual_only = dg.TargetProfileConfig(
+        target_profile="ltx",
+        audio_mode="visual_only",
+        audio_guidance=audio_guidance,
+    )
+    visual_only_result = _split(
+        _packet(unsafe),
+        context=dg.GemmaContext(user_prompt=user_request, source="text"),
+        target=visual_only,
+    )
+    _assert_blocked(visual_only_result, "ltx_visual_only_contains_speech")
+
+    extra_dialogue = (
+        'The woman says, "Run now." A deep off-screen narrator intones, '
+        '"The truth never stays buried forever." The camera cuts to black.'
+    )
+    extra_result = _split(
+        _packet(extra_dialogue),
+        context=dg.GemmaContext(user_prompt=user_request, source="text"),
+        target=target,
+    )
+    _assert_blocked(extra_result, "ltx_exact_voiceover_additional_or_ambiguous_speech")
+
+    opening_timing = (
+        'At the beginning, a deep off-screen narrator intones, '
+        '"The truth never stays buried forever." The camera later cuts to black.'
+    )
+    opening_repaired, opening_report = dg._repair_ltx_exact_voiceover_boundary(
+        opening_timing,
+        audio_guidance,
+    )
+    assert opening_repaired == opening_timing, opening_repaired
+    assert opening_report["status"] == "explicit_nonterminal_timing", opening_report
+    opening_result = _split(
+        _packet(opening_timing),
+        context=dg.GemmaContext(user_prompt=user_request, source="text"),
+        target=target,
+    )
+    _assert_blocked(opening_result, "ltx_exact_voiceover_not_terminal")
+
+    visual_quote = (
+        'A sign reads "The truth never stays buried forever." A deep off-screen narrator intones, '
+        '"The truth never stays buried forever." The camera cuts to black.'
+    )
+    visual_quote_repaired, visual_quote_report = dg._repair_ltx_exact_voiceover_boundary(
+        visual_quote,
+        audio_guidance,
+    )
+    assert visual_quote_report["applied"] is True, visual_quote_report
+    assert visual_quote_repaired.count(terminal_quote) == 2, visual_quote_repaired
+    assert visual_quote_repaired.endswith(terminal_quote), visual_quote_repaired
+
+    contraction_guidance = "One off-screen narrator line, exact words only: 'Don't look back.'"
+    contraction_prompt = "An off-screen narrator whispers, 'Don't look back.' The door slams shut."
+    contraction_repaired, contraction_report = dg._repair_ltx_exact_voiceover_boundary(
+        contraction_prompt,
+        contraction_guidance,
+    )
+    assert contraction_report["applied"] is True, contraction_report
+    assert contraction_repaired.endswith('"Don\'t look back."'), contraction_repaired
+
+    upstream_packet = _packet(repaired, metadata={"ltx_exact_voiceover_boundary": report})
+    upstream_result = _split(
+        upstream_packet,
+        context=dg.GemmaContext(user_prompt=user_request, source="text"),
+        target=target,
+    )
+    upstream_metadata = _metadata(upstream_result)["ltx_exact_voiceover_boundary"]
+    assert upstream_metadata["applied"] is True, upstream_metadata
+    assert upstream_metadata["verified_at_splitter"] is True, upstream_metadata
+    assert dg._sanitize_prompt_text("Hello.World") == "Hello. World"
 
 
 def test_image_identity_video_control_contract():
@@ -1887,8 +2259,14 @@ def test_minimax_h3_ref2va_example_workflow_serialization():
     workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
     links = {link[0]: link for link in workflow["links"]}
 
-    assert len(workflow["nodes"]) == 30
-    assert len(links) == 42
+    assert len(workflow["nodes"]) == 31
+    assert len(links) == 43
+    guard_node = next(node for node in workflow["nodes"] if node["id"] == 152)
+    assert guard_node["type"] == "DiffusionGemmaGroundingGuardSettings"
+    cot_node = next(node for node in workflow["nodes"] if node["id"] == 145)
+    assert cot_node["inputs"][3]["name"] == "grounding_guard_config"
+    assert cot_node["inputs"][3]["link"] == 43
+    assert links[43][1:5] == [152, 0, 145, 3]
     gate_node = next(node for node in workflow["nodes"] if node["id"] == 151)
     assert gate_node["type"] == "DiffusionGemmaGenerationGate"
     assert [input_slot["link"] for input_slot in gate_node["inputs"]] == [12, 40, 41]
@@ -1923,6 +2301,7 @@ def main():
     test_minimax_h3_visual_medium_fidelity()
     test_minimax_h3_explicit_storyboard_fidelity()
     test_ltx_camera_choreography_contract()
+    test_ltx_speech_boundary_contract()
     test_image_identity_video_control_contract()
     test_media_sampler_forces_identity_image_in_synthesis_mode()
     test_transformers_media_message_labels_identity_and_control_frames()

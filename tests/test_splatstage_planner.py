@@ -17,13 +17,22 @@ DIRECTOR_NODE_IDS = {
     "DiffusionGemmaContextHub",
     "DiffusionGemmaH3ReferenceContext",
     "DiffusionGemmaTargetProfile",
+    "DiffusionGemmaLTX25TargetProfile",
+    "DiffusionGemmaMiniMaxH3TargetProfile",
+    "DiffusionGemmaIdeogram4TargetProfile",
+    "DiffusionGemmaGroundingGuardSettings",
     "DiffusionGemmaCoTGenerator",
     "DiffusionGemmaJSONSplitter",
     "DiffusionGemmaGenerationGate",
+    "DiffusionGemmaBranchGenerationGate",
 }
 EXPERIMENTAL_NODE_IDS = {
     "DiffusionGemmaSplatStagePlanner",
     "DiffusionGemmaSplatStageEfficientPlanner",
+}
+OPTIONAL_NODE_IDS = {
+    "DiffusionGemmaReferencePrep",
+    "DiffusionGemmaH3ReferencePairPrep",
 }
 
 
@@ -412,8 +421,8 @@ class ExportedNodeSurfaceTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.nodes = load_nodes_module()
 
-    def test_export_map_has_seven_director_and_two_experimental_nodes(self) -> None:
-        expected = DIRECTOR_NODE_IDS | EXPERIMENTAL_NODE_IDS
+    def test_export_map_has_model_specific_targets_plus_optional_and_experimental_nodes(self) -> None:
+        expected = DIRECTOR_NODE_IDS | OPTIONAL_NODE_IDS | EXPERIMENTAL_NODE_IDS
         self.assertEqual(set(self.nodes.NODE_CLASS_MAPPINGS), expected)
         self.assertEqual(set(self.nodes.NODE_DISPLAY_NAME_MAPPINGS), expected)
 
@@ -430,6 +439,11 @@ class ExportedNodeSurfaceTests(unittest.TestCase):
             )
             self.assertTrue(
                 self.nodes.NODE_DISPLAY_NAME_MAPPINGS[node_id].endswith("(Experimental)")
+            )
+        for node_id in OPTIONAL_NODE_IDS:
+            self.assertEqual(
+                self.nodes.NODE_CLASS_MAPPINGS[node_id].CATEGORY,
+                self.nodes.OPTIONAL_CATEGORY,
             )
 
 

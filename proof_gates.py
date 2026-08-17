@@ -5,9 +5,13 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import inspect
 import json
 import sys
 from pathlib import Path
+
+
+REQUIRED_PROOF_NAMES = ("processor", "video", "nvfp4", "telemetry", "gpu")
 
 COMFY_ROOT = Path(__file__).resolve().parents[2]
 if str(COMFY_ROOT) not in sys.path:
@@ -93,51 +97,217 @@ def _short_video_processor_smoke(model_path: str) -> dict:
         "input_keys": [],
         "pixel_values_shape": [],
         "pixel_values_videos_shape": [],
+        "transport_proof": {},
+        "counterfactual_frame_count": 3,
+        "counterfactual_transport_proof": {},
+        "counterfactual_shape_changed": False,
         "error": "",
     }
     try:
         import torch
+        from types import SimpleNamespace
         from transformers import AutoProcessor
-        from nodes import MediaContext, _transformers_messages_and_processor_kwargs
+        from nodes import (
+            MediaContext,
+            _processor_transport_proof,
+            _transformers_messages_and_processor_kwargs,
+            build_asset_registry,
+        )
 
         processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
-        frames = torch.zeros((11, 64, 64, 3), dtype=torch.float32)
-        frames[:, :, :, 0] = torch.linspace(0.0, 1.0, 11).view(11, 1, 1)
-        context = MediaContext(
-            images=frames,
-            source="video",
-            metadata={
+        model_stub = SimpleNamespace(
+            config=SimpleNamespace(image_token_id=None, video_token_id=None)
+        )
+
+        def process(frame_count: int) -> tuple[dict, dict]:
+            frames = torch.zeros((frame_count, 64, 64, 3), dtype=torch.float32)
+            frames[:, :, :, 0] = torch.linspace(0.0, 1.0, frame_count).view(
+                frame_count, 1, 1
+            )
+            metadata = {
                 "source": "video",
-                "duration_seconds": 11.0,
+                "duration_seconds": float(frame_count),
                 "sample_fps": 1.0,
-                "sampled_frame_count": 11,
+                "sampled_frame_count": frame_count,
+                "video_sampled_frame_count": frame_count,
+                "sampled_indices": list(range(frame_count)),
+                "source_fps": 1.0,
                 "width": 64,
                 "height": 64,
-            },
-        )
-        messages, processor_kwargs = _transformers_messages_and_processor_kwargs("Describe this video.", context)
-        inputs = processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-            add_generation_prompt=True,
-            processor_kwargs=processor_kwargs,
-        )
+            }
+            context = MediaContext(images=frames, source="video", metadata=metadata)
+            messages, processor_kwargs = _transformers_messages_and_processor_kwargs(
+                "Describe this video.", context, visual_first=True
+            )
+            inputs = processor.apply_chat_template(
+                messages,
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+                add_generation_prompt=True,
+                processor_kwargs=processor_kwargs,
+                enable_thinking=False,
+            )
+            proof = _processor_transport_proof(
+                inputs,
+                model_stub,
+                processor,
+                messages,
+                build_asset_registry(metadata, frame_count),
+            )
+            return inputs, proof
+
+        inputs, transport_proof = process(11)
+        counterfactual_inputs, counterfactual_proof = process(3)
         result["input_keys"] = sorted(str(key) for key in inputs.keys())
         image_values = inputs.get("pixel_values")
         video_values = inputs.get("pixel_values_videos")
         result["pixel_values_shape"] = list(image_values.shape) if image_values is not None else []
         result["pixel_values_videos_shape"] = list(video_values.shape) if video_values is not None else []
+        result["transport_proof"] = transport_proof
+        result["counterfactual_transport_proof"] = counterfactual_proof
+        first_shapes = {
+            key: tuple(value.get("shape", []))
+            for key, value in transport_proof.get("pixel_tensors", {}).items()
+        }
+        second_shapes = {
+            key: tuple(value.get("shape", []))
+            for key, value in counterfactual_proof.get("pixel_tensors", {}).items()
+        }
+        result["counterfactual_shape_changed"] = first_shapes != second_shapes
         if image_values is not None:
             result["transport"] = "sampled_frame_images"
-            result["passed"] = bool(image_values.shape[0] == 11)
         elif video_values is not None:
             result["transport"] = "video_tokens"
-            result["passed"] = bool(video_values.shape[1] == 11)
+        result["passed"] = bool(
+            transport_proof.get("pixel_transport_confirmed")
+            and counterfactual_proof.get("pixel_transport_confirmed")
+            and transport_proof.get("processor_observed_sample_count") == 11
+            and counterfactual_proof.get("processor_observed_sample_count") == 3
+            and result["counterfactual_shape_changed"]
+            and set(inputs) == set(counterfactual_inputs)
+        )
     except Exception as exc:
         result["error"] = str(exc)
     return result
+
+
+def _telemetry_capability_probe() -> dict:
+    """Prove that passive telemetry can observe logits without replacing them."""
+    result = {
+        "passed": False,
+        "generate_supports_logits_processor": False,
+        "generate_supports_streamer": False,
+        "pass_through_identity": False,
+        "implementation_class_available": False,
+        "implementation_pass_through_identity": False,
+        "implementation": "transformers_capability",
+        "error": "",
+    }
+    try:
+        import torch
+        from transformers import DiffusionGemmaForBlockDiffusion
+
+        parameters = inspect.signature(DiffusionGemmaForBlockDiffusion.generate).parameters
+        result["generate_supports_logits_processor"] = "logits_processor" in parameters
+        result["generate_supports_streamer"] = "streamer" in parameters
+
+        try:
+            import grounding_telemetry
+
+            implementation_class = getattr(
+                grounding_telemetry,
+                "PassiveTelemetryLogitsProcessor",
+                None,
+            ) or getattr(
+                grounding_telemetry,
+                "DiffusionGemmaTelemetryLogitsProcessor",
+                None,
+            )
+            if implementation_class is not None:
+                result["implementation_class_available"] = True
+                result["implementation"] = (
+                    f"grounding_telemetry.{implementation_class.__name__}"
+                )
+                builder = getattr(grounding_telemetry, "build_diffusiongemma_telemetry", None)
+                if callable(builder):
+                    _, implementation_processor, _ = builder(
+                        initial_input_length=2,
+                        max_denoising_steps=4,
+                        canvas_size=2,
+                    )
+                    implementation_scores = torch.zeros((1, 2, 3), dtype=torch.float32)
+                    implementation_returned = implementation_processor(
+                        torch.zeros((1, 2), dtype=torch.long),
+                        implementation_scores,
+                        cur_step=1,
+                    )
+                    result["implementation_pass_through_identity"] = (
+                        implementation_returned is implementation_scores
+                    )
+        except (ImportError, AttributeError):
+            # Capability inspection remains useful before the optional host implementation
+            # is present, and avoids coupling this proof script to node import side effects.
+            pass
+
+        class _IdentityProcessor:
+            def __call__(self, input_ids, scores):
+                del input_ids
+                return scores
+
+        scores = torch.zeros((1, 2, 3), dtype=torch.float32)
+        returned = _IdentityProcessor()(torch.zeros((1, 2), dtype=torch.long), scores)
+        result["pass_through_identity"] = returned is scores
+        result["passed"] = bool(
+            result["generate_supports_logits_processor"]
+            and result["generate_supports_streamer"]
+            and result["pass_through_identity"]
+            and result["implementation_class_available"]
+            and result["implementation_pass_through_identity"]
+        )
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
+def _proof_status(result: dict) -> dict[str, bool]:
+    bridge_smoke = result.get("nvfp4_bridge_smoke")
+    video_smoke = result.get("short_video_processor_smoke")
+    telemetry_probe = result.get("telemetry_probe")
+    return {
+        "processor": bool(result.get("processor_loads")),
+        "video": bool(isinstance(video_smoke, dict) and video_smoke.get("passed")),
+        "nvfp4": bool(
+            result.get("path_kind") == "nvfp4_hf_repo"
+            and result.get("comfy_nvfp4_bridge_supported")
+            and isinstance(bridge_smoke, dict)
+            and bridge_smoke.get("passed")
+        ),
+        "telemetry": bool(isinstance(telemetry_probe, dict) and telemetry_probe.get("passed")),
+        "gpu": bool(result.get("torch_cuda_available")),
+    }
+
+
+def _normalize_requirements(groups: list[list[str]] | None) -> list[str]:
+    requested: list[str] = []
+    for group in groups or []:
+        for name in group:
+            expanded = REQUIRED_PROOF_NAMES if name == "all" else (name,)
+            for item in expanded:
+                if item not in requested:
+                    requested.append(item)
+    return requested
+
+
+def _evaluate_required_proofs(result: dict, required: list[str]) -> dict:
+    status = _proof_status(result)
+    failed = [name for name in required if not status.get(name, False)]
+    return {
+        "available": status,
+        "requested": list(required),
+        "failed": failed,
+        "passed": not failed,
+    }
 
 
 def probe(model_path: str) -> dict:
@@ -167,6 +337,7 @@ def probe(model_path: str) -> dict:
         "comfy_nvfp4_bridge_supported": False,
         "nvfp4_bridge_smoke": {},
         "short_video_processor_smoke": {},
+        "telemetry_probe": {},
         "notes": [],
         "errors": [],
     }
@@ -202,6 +373,11 @@ def probe(model_path: str) -> dict:
         result["diffusion_gemma_class"] = True
     except Exception as exc:
         result["errors"].append(f"DiffusionGemmaForBlockDiffusion probe failed: {exc}")
+
+    result["telemetry_probe"] = _telemetry_capability_probe()
+    if not result["telemetry_probe"].get("passed"):
+        error = result["telemetry_probe"].get("error") or "required generation hooks are unavailable"
+        result["errors"].append(f"Passive telemetry capability probe failed: {error}")
 
     if result["path_kind"] == "nvfp4_hf_repo":
         modelopt_nvfp4 = result["quant_method"] == "modelopt"
@@ -267,16 +443,32 @@ def probe(model_path: str) -> dict:
     return result
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DiffusionGemma runtime proof-gate probe.")
     parser.add_argument(
         "--model-path",
         default=str(Path.cwd() / "models" / "LLM" / "diffusiongemma-26B-A4B-it"),
         help="Local whole-repo DiffusionGemma path.",
     )
-    args = parser.parse_args()
-    print(json.dumps(probe(args.model_path), indent=2, sort_keys=True))
-    return 0
+    parser.add_argument(
+        "--require",
+        action="append",
+        nargs="+",
+        choices=("all", *REQUIRED_PROOF_NAMES),
+        default=[],
+        metavar="PROOF",
+        help=(
+            "Exit nonzero when a requested proof fails. May be repeated; choices are "
+            "all, processor, video, nvfp4, telemetry, and gpu. Without this option the "
+            "probe remains report-only and exits zero."
+        ),
+    )
+    args = parser.parse_args(argv)
+    result = probe(args.model_path)
+    required = _normalize_requirements(args.require)
+    result["required_proofs"] = _evaluate_required_proofs(result, required)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 1 if required and not result["required_proofs"]["passed"] else 0
 
 
 if __name__ == "__main__":

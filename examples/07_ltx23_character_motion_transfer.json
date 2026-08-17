@@ -1,8 +1,8 @@
 {
   "id": "diffusiongemma-ltx23-character-motion-transfer",
   "revision": 2,
-  "last_node_id": 5087,
-  "last_link_id": 8160,
+  "last_node_id": 5089,
+  "last_link_id": 8164,
   "nodes": [
     {
       "id": 2955,
@@ -644,14 +644,14 @@
     },
     {
       "id": 4925,
-      "type": "DiffusionGemmaTargetProfile",
+      "type": "DiffusionGemmaLTX25TargetProfile",
       "pos": [
         2152.5505608114445,
         -5745.625394260818
       ],
       "size": [
         532.640625,
-        710.734375
+        430
       ],
       "flags": {},
       "order": 5,
@@ -673,21 +673,18 @@
         }
       ],
       "properties": {
-        "Node name for S&R": "DiffusionGemmaTargetProfile"
+        "Node name for S&R": "DiffusionGemmaLTX25TargetProfile"
       },
       "widgets_values": [
-        "ltx",
-        "visual_only",
-        "",
+        "Auto (recommended)",
         10,
         "",
-        "16:9",
+        "visual_only",
         "",
-        "",
-        false,
         "custom",
         "Oily skin, reflective skin, strained expression, contorted expression, blurry, oversaturated, pixelated, low resolution, grainy, distorted, noise, compression artifacts, jpeg artifacts, glitches, watermark, text, logo, signature, copyright, subtitles, distorted sound, saturated sound, loud"
       ],
+      "title": "5. LTX target profile (source-video compatibility)",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -720,6 +717,12 @@
           "name": "target_profile_config",
           "type": "DG_TARGET_PROFILE_CONFIG",
           "link": 7802
+        },
+        {
+          "name": "grounding_guard_config",
+          "shape": 7,
+          "type": "DG_GROUNDING_GUARD_CONFIG",
+          "link": 8161
         }
       ],
       "outputs": [
@@ -744,6 +747,16 @@
           "name": "metadata_json",
           "type": "STRING",
           "links": null
+        },
+        {
+          "name": "grounding_status",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "grounding_report_json",
+          "type": "STRING",
+          "links": null
         }
       ],
       "properties": {
@@ -754,7 +767,8 @@
         "faithful",
         0.2,
         "on",
-        768
+        768,
+        "reuse"
       ],
       "color": "#2a363b",
       "bgcolor": "#3f5159"
@@ -820,7 +834,9 @@
         {
           "name": "metadata_json",
           "type": "STRING",
-          "links": []
+          "links": [
+            8164
+          ]
         },
         {
           "name": "scene_segments_json",
@@ -860,6 +876,13 @@
         {
           "name": "ready_for_generation",
           "type": "BOOLEAN",
+          "links": [
+            8163
+          ]
+        },
+        {
+          "name": "minimax_h3_prompt",
+          "type": "STRING",
           "links": null
         }
       ],
@@ -946,7 +969,7 @@
         "Node name for S&R": "DiffusionGemmaModelLoader"
       },
       "widgets_values": [
-        "C:\\ComfyUI\\models\\LLM\\diffusiongemma-26B-A4B-it-NVFP4",
+        "C:\\ComfyUI\\app\\models\\LLM\\diffusiongemma-26B-A4B-it-NVFP4",
         "transformers_inprocess",
         "auto",
         "modelopt_nvfp4",
@@ -1235,7 +1258,7 @@
         {
           "name": "source",
           "type": "*",
-          "link": 7850
+          "link": 8162
         }
       ],
       "outputs": [
@@ -2474,6 +2497,103 @@
       },
       "widgets_values": [],
       "title": "LTX 2.3 Character Motion Transfer Core"
+    },
+    {
+      "id": 5088,
+      "type": "DiffusionGemmaGroundingGuardSettings",
+      "pos": [
+        2630,
+        -6071
+      ],
+      "size": [
+        460,
+        300
+      ],
+      "flags": {},
+      "order": 32,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "external_evidence_json",
+          "shape": 7,
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "grounding_guard_config",
+          "type": "DG_GROUNDING_GUARD_CONFIG",
+          "links": [
+            8161
+          ]
+        },
+        {
+          "name": "config_json",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "DiffusionGemmaGroundingGuardSettings"
+      },
+      "widgets_values": [
+        "strict",
+        true,
+        "checkpoint_defaults",
+        0,
+        "fixed",
+        false,
+        "diffusiongemma_grounding",
+        "auto"
+      ],
+      "title": "Strict Grounding Guard"
+    },
+    {
+      "id": 5089,
+      "type": "DiffusionGemmaGenerationGate",
+      "pos": [
+        3130,
+        -5666
+      ],
+      "size": [
+        480,
+        120
+      ],
+      "flags": {},
+      "order": 33,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": 7850
+        },
+        {
+          "name": "ready_for_generation",
+          "type": "BOOLEAN",
+          "link": 8163
+        },
+        {
+          "name": "metadata_json",
+          "shape": 7,
+          "type": "STRING",
+          "link": 8164
+        }
+      ],
+      "outputs": [
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "links": [
+            8162
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "DiffusionGemmaGenerationGate"
+      },
+      "title": "Fail closed before LTX prompt encoding"
     }
   ],
   "links": [
@@ -2553,7 +2673,7 @@
       7850,
       4927,
       0,
-      4941,
+      5089,
       0,
       "STRING"
     ],
@@ -2828,6 +2948,38 @@
       5018,
       0,
       "IMAGE"
+    ],
+    [
+      8161,
+      5088,
+      0,
+      4926,
+      3,
+      "DG_GROUNDING_GUARD_CONFIG"
+    ],
+    [
+      8162,
+      5089,
+      0,
+      4941,
+      0,
+      "STRING"
+    ],
+    [
+      8163,
+      4927,
+      12,
+      5089,
+      1,
+      "BOOLEAN"
+    ],
+    [
+      8164,
+      4927,
+      4,
+      5089,
+      2,
+      "STRING"
     ]
   ],
   "groups": [

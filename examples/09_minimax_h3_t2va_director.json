@@ -1,8 +1,8 @@
 {
     "id": "7fb07ba2-cbd8-4a52-b924-59cab6d2aeb3",
     "revision": 0,
-    "last_node_id": 327,
-    "last_link_id": 479,
+    "last_node_id": 329,
+    "last_link_id": 483,
     "nodes": [
         {
             "id": 312,
@@ -206,14 +206,14 @@
         },
         {
             "id": 314,
-            "type": "DiffusionGemmaTargetProfile",
+            "type": "DiffusionGemmaMiniMaxH3TargetProfile",
             "pos": [
                 560,
                 400
             ],
             "size": [
-                420,
-                560
+                440,
+                620
             ],
             "flags": {},
             "order": 4,
@@ -245,22 +245,22 @@
                 }
             ],
             "properties": {
-                "Node name for S&R": "DiffusionGemmaTargetProfile"
+                "Node name for S&R": "DiffusionGemmaMiniMaxH3TargetProfile"
             },
             "widgets_values": [
-                "minimax_h3",
+                "t2va",
+                20,
                 "auto_scene_audio",
                 "",
-                20,
+                "auto",
+                12,
+                "auto",
+                2,
                 "",
-                "16:9",
-                "",
-                "",
-                false,
                 "auto",
                 ""
             ],
-            "title": "5. MiniMax-H3 target profile"
+            "title": "5. MiniMax-H3 T2VA target profile"
         },
         {
             "id": 315,
@@ -291,6 +291,12 @@
                     "name": "target_profile_config",
                     "type": "DG_TARGET_PROFILE_CONFIG",
                     "link": 459
+                },
+                {
+                    "name": "grounding_guard_config",
+                    "shape": 7,
+                    "type": "DG_GROUNDING_GUARD_CONFIG",
+                    "link": 480
                 }
             ],
             "outputs": [
@@ -314,9 +320,17 @@
                 {
                     "name": "metadata_json",
                     "type": "STRING",
-                    "links": [
-                        479
-                    ]
+                    "links": null
+                },
+                {
+                    "name": "grounding_status",
+                    "type": "STRING",
+                    "links": null
+                },
+                {
+                    "name": "grounding_report_json",
+                    "type": "STRING",
+                    "links": null
                 }
             ],
             "properties": {
@@ -327,7 +341,8 @@
                 "cinematic",
                 0.7,
                 "on",
-                1280
+                1280,
+                "reuse"
             ],
             "title": "6. Write strict H3 prompt"
         },
@@ -388,7 +403,10 @@
                 {
                     "name": "metadata_json",
                     "type": "STRING",
-                    "links": null
+                    "links": [
+                        479,
+                        483
+                    ]
                 },
                 {
                     "name": "scene_segments_json",
@@ -432,7 +450,9 @@
                 {
                     "name": "ready_for_generation",
                     "type": "BOOLEAN",
-                    "links": null
+                    "links": [
+                        482
+                    ]
                 },
                 {
                     "name": "minimax_h3_prompt",
@@ -486,7 +506,7 @@
                     "widget": {
                         "name": "prompt"
                     },
-                    "link": 477
+                    "link": 481
                 },
                 {
                     "name": "width",
@@ -706,11 +726,108 @@
             "outputs": [],
             "properties": {},
             "widgets_values": [
-                "# DiffusionGemma Director \u2192 native MiniMax-H3 (T2VA)\n\n1. Replace the creative brief at upper left.\n2. Set Duration seconds. The same value feeds the Director profile and native H3 frame calculation.\n3. Queue the workflow. DiffusionGemma unloads after writing the H3 prompt, freeing VRAM before video generation.\n\nThis sample is set to 20 seconds and 25 sampling steps. At 24 fps, 20 seconds resolves to 481 valid H3 frames (about 20.04 seconds) because H3 uses a 17k+5 temporal grid.\n\nThe Director's dedicated minimax_h3_prompt output feeds the native MiniMaxH3ImageToVideo prompt directly and branches to Generated MiniMax-H3 prompt for inspection. H3 validation / blocked reasons displays the splitter metadata when a response cannot safely be routed. Its resolution outputs feed width and height at 0.4 MP, multiple 32, 16:9.\n\nShort clips in the 4\u201315 second range remain a useful creative default, but this native path is not artificially clamped to that range. Its node accepts up to 3600 frames. Longer clips require proportionally more generation time and VRAM."
+                "# DiffusionGemma Director \u2192 native MiniMax-H3 (T2VA)\n\n1. Replace the creative brief at upper left.\n2. Set Duration seconds. The same value feeds the Director profile and native H3 frame calculation.\n3. Queue the workflow. DiffusionGemma unloads after writing the H3 prompt, freeing VRAM before video generation.\n\nThis sample is set to 20 seconds and 25 sampling steps. At 24 fps, 20 seconds resolves to 481 valid H3 frames (about 20.04 seconds) because H3 uses a 17k+5 temporal grid.\n\nThe Director's dedicated minimax_h3_prompt output branches to Generated MiniMax-H3 prompt for inspection and passes through the Generation Gate before MiniMaxH3ImageToVideo. The gate also receives readiness and splitter metadata, so a strict grounding failure cannot reach H3. H3 validation / blocked reasons displays the splitter metadata. Resolution outputs feed width and height at 0.4 MP, multiple 32, 16:9.\n\nShort clips in the 4\u201315 second range remain a useful creative default, but this native path is not artificially clamped to that range. Its node accepts up to 3600 frames. Longer clips require proportionally more generation time and VRAM."
             ],
             "color": "#222",
             "bgcolor": "#000",
             "title": "How this sample works"
+        },
+        {
+            "id": 328,
+            "type": "DiffusionGemmaGroundingGuardSettings",
+            "pos": [
+                560,
+                990
+            ],
+            "size": [
+                420,
+                220
+            ],
+            "flags": {},
+            "order": 12,
+            "mode": 0,
+            "inputs": [
+                {
+                    "name": "external_evidence_json",
+                    "shape": 7,
+                    "type": "STRING",
+                    "link": null
+                }
+            ],
+            "outputs": [
+                {
+                    "name": "grounding_guard_config",
+                    "type": "DG_GROUNDING_GUARD_CONFIG",
+                    "links": [
+                        480
+                    ]
+                },
+                {
+                    "name": "config_json",
+                    "type": "STRING",
+                    "links": null
+                }
+            ],
+            "properties": {
+                "Node name for S&R": "DiffusionGemmaGroundingGuardSettings"
+            },
+            "widgets_values": [
+                "strict",
+                true,
+                "checkpoint_defaults",
+                0,
+                    "fixed",
+                    false,
+                    "diffusiongemma_grounding",
+                    "auto"
+            ],
+            "title": "Strict Grounding Guard"
+        },
+        {
+            "id": 329,
+            "type": "DiffusionGemmaGenerationGate",
+            "pos": [
+                1510,
+                900
+            ],
+            "size": [
+                515,
+                120
+            ],
+            "flags": {},
+            "order": 13,
+            "mode": 0,
+            "inputs": [
+                {
+                    "name": "prompt",
+                    "type": "STRING",
+                    "link": 477
+                },
+                {
+                    "name": "ready_for_generation",
+                    "type": "BOOLEAN",
+                    "link": 482
+                },
+                {
+                    "name": "metadata_json",
+                    "shape": 7,
+                    "type": "STRING",
+                    "link": 483
+                }
+            ],
+            "outputs": [
+                {
+                    "name": "prompt",
+                    "type": "STRING",
+                    "links": [
+                        481
+                    ]
+                }
+            ],
+            "properties": {
+                "Node name for S&R": "DiffusionGemmaGenerationGate"
+            },
+            "title": "Fail closed before expensive H3 render"
         }
     ],
     "links": [
@@ -814,8 +931,8 @@
             477,
             316,
             13,
-            105,
-            2,
+            329,
+            0,
             "STRING"
         ],
         [
@@ -832,6 +949,38 @@
             4,
             327,
             0,
+            "STRING"
+        ],
+        [
+            480,
+            328,
+            0,
+            315,
+            3,
+            "DG_GROUNDING_GUARD_CONFIG"
+        ],
+        [
+            481,
+            329,
+            0,
+            105,
+            2,
+            "STRING"
+        ],
+        [
+            482,
+            316,
+            12,
+            329,
+            1,
+            "BOOLEAN"
+        ],
+        [
+            483,
+            316,
+            4,
+            329,
+            2,
             "STRING"
         ]
     ],

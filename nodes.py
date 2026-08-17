@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import gc
+import hashlib
 import json
 import logging
 import math
@@ -15,9 +16,94 @@ import subprocess
 import threading
 import time
 import unicodedata
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+try:
+    from comfy_execution.graph_utils import ExecutionBlocker
+except ModuleNotFoundError:  # Standalone repository tests do not add ComfyUI to sys.path.
+    class ExecutionBlocker:  # type: ignore[no-redef]
+        def __init__(self, message: str | None) -> None:
+            self.message = message
+
+try:
+    from .director_cache import (
+        DIRECTOR_CACHE_KEY_SCHEMA,
+        DIRECTOR_CACHE_SCHEMA,
+        cache_path as _director_disk_cache_path,
+        canonical_sha256 as _canonical_sha256,
+        checkpoint_identity as _checkpoint_identity,
+        implementation_identity as _implementation_identity,
+        load_cache_entry as _load_director_cache_entry,
+        ordered_tensor_content_hashes as _ordered_tensor_content_hashes,
+        save_cache_entry as _save_director_cache_entry,
+    )
+    from .grounding_guard import (
+        EVIDENCE_TOKEN_BUDGETS,
+        GROUNDING_LEDGER_SCHEMA_ID,
+        GROUNDING_REPORT_SCHEMA_ID,
+        GroundingGuardConfig,
+        GroundingGuardDecision,
+        GroundingLedgerError,
+        build_asset_registry,
+        build_grounding_report,
+        compact_grounding_report,
+        decide_grounding_guard,
+        extract_grounding_ledger,
+        normalize_grounding_guard_config,
+        persist_grounding_trace,
+        validate_grounding_ledger,
+    )
+    from .grounding_telemetry import build_diffusiongemma_telemetry
+    from .ltx25_contract import (
+        LTX25_CONTRACT_SCHEMA,
+        LTX25_GENERATION_MODES,
+        ltx25_compiler_contract,
+        ltx25_complexity_budget,
+        normalize_ltx25_generation_mode,
+        resolve_ltx25_generation_mode,
+        validate_ltx25_prompt,
+    )
+except ImportError:  # Direct-file imports used by the repository smoke tests.
+    from director_cache import (
+        DIRECTOR_CACHE_KEY_SCHEMA,
+        DIRECTOR_CACHE_SCHEMA,
+        cache_path as _director_disk_cache_path,
+        canonical_sha256 as _canonical_sha256,
+        checkpoint_identity as _checkpoint_identity,
+        implementation_identity as _implementation_identity,
+        load_cache_entry as _load_director_cache_entry,
+        ordered_tensor_content_hashes as _ordered_tensor_content_hashes,
+        save_cache_entry as _save_director_cache_entry,
+    )
+    from grounding_guard import (
+        EVIDENCE_TOKEN_BUDGETS,
+        GROUNDING_LEDGER_SCHEMA_ID,
+        GROUNDING_REPORT_SCHEMA_ID,
+        GroundingGuardConfig,
+        GroundingGuardDecision,
+        GroundingLedgerError,
+        build_asset_registry,
+        build_grounding_report,
+        compact_grounding_report,
+        decide_grounding_guard,
+        extract_grounding_ledger,
+        normalize_grounding_guard_config,
+        persist_grounding_trace,
+        validate_grounding_ledger,
+    )
+    from grounding_telemetry import build_diffusiongemma_telemetry
+    from ltx25_contract import (
+        LTX25_CONTRACT_SCHEMA,
+        LTX25_GENERATION_MODES,
+        ltx25_compiler_contract,
+        ltx25_complexity_budget,
+        normalize_ltx25_generation_mode,
+        resolve_ltx25_generation_mode,
+        validate_ltx25_prompt,
+    )
 
 
 CATEGORY = "prompt/diffusiongemma"
@@ -28,6 +114,11 @@ MODEL_TYPE = "DG_MODEL_CONFIG"
 MEDIA_TYPE = "DG_MEDIA_CONTEXT"
 CONTEXT_TYPE = "DG_CONTEXT"
 TARGET_PROFILE_TYPE = "DG_TARGET_PROFILE_CONFIG"
+GROUNDING_GUARD_TYPE = "DG_GROUNDING_GUARD_CONFIG"
+GROUNDING_TELEMETRY_SCHEMA_VERSION = "dg-denoising-telemetry/1"
+DIRECTOR_RUNTIME_SCHEMA_VERSION = "dg-director-runtime/1"
+DIRECTOR_CACHE_MODE_CHOICES = ["reuse", "refresh", "off"]
+DIRECTOR_EXECUTION_CONTRACT_REVISION = "branch-stable-native-reuse-v9"
 
 DEFAULT_GGUF_MODEL_PATH = r"Z:\models\LLM\diffusiongemma-26B-A4B-it-GGUF\diffusiongemma-26B-A4B-it-Q4_K_M.gguf"
 DEFAULT_GGUF_CLI_PATH = r"C:\tools\llama.cpp-diffusiongemma\build-clang-cuda\bin\llama-diffusion-cli.exe"
@@ -56,6 +147,11 @@ RESOLUTION_SELECTOR_ASPECT_LABELS = {
     "16:9": "16:9 (Widescreen)",
     "21:9": "21:9 (Ultrawide)",
 }
+RESOLUTION_SELECTOR_AUTO = "Auto (target/source)"
+RESOLUTION_SELECTOR_ASPECT_CHOICES = [
+    RESOLUTION_SELECTOR_AUTO,
+    *RESOLUTION_SELECTOR_ASPECT_LABELS.values(),
+]
 RESOLUTION_SELECTOR_RATIOS = {
     "1:1": (1, 1),
     "2:3": (2, 3),
@@ -68,9 +164,9 @@ RESOLUTION_SELECTOR_RATIOS = {
 }
 REFERENCE_PREP_ASPECT_CHOICES = ["source", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"]
 MEDIA_SYNTHESIS_MODE_CHOICES = ["video_recreation", "image_identity_video_control"]
-DEFAULT_MASTER_PROMPT = """You are a local ComfyUI prompt architect. Treat the user's text as a content brief: it only needs to say what the video or image should be about. Do not require the user to ask for prompt-writing boilerplate such as detailed subject, background, lighting, camera movement, pacing, composition, or style; infer useful generator-ready detail when it is missing, while preserving every explicit user constraint.
+DEFAULT_MASTER_PROMPT = """You are a local ComfyUI prompt architect. Treat the user's text as a content brief: it only needs to say what the video or image should be about. Do not require the user to ask for prompt-writing boilerplate such as detailed subject, background, lighting, camera movement, pacing, composition, or style; infer useful generator-ready detail when it is missing, while preserving every explicit user constraint. Model-specific target rules below override this general expansion rule. Preserve an explicitly requested or evidenced static hold. A conditioned still frame fixes its camera geometry at that instant; it does not by itself prove that the camera remains locked afterward.
 
-Use the user's text, any backend-consumable pixels, and any supplied visual_description to produce final, practical prompts for generation models. If the active backend is metadata-only for image/video, do not pretend you saw pixels; use only the user's text, the visual_description, and factual media metadata. Preserve requested subjects, exact text, composition, motion, style, camera behavior, visual capture language, audio mode, audio guidance, and constraints. In image_identity_video_control workflows, treat a request to replace the video subject with the image subject as a strict identity-and-appearance transfer: face, hair, body type, wardrobe, accessories, styling, and distinguishing traits come from the reference image, while the video contributes pose, action, blocking, depth/canny/edge structure, camera choreography, timing, composition, and scene geometry. Do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling into the final prompt unless the user explicitly asks for those video-subject traits. For LTX source-video work, explicitly observe camera choreography before writing the final prompt: first-frame and ending framing, shot size, camera height/angle, camera support or stability, camera path, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, subject-camera relationship, focus behavior, depth/parallax, and visible lens/capture changes. Transcribe observed camera work precisely instead of reducing it to generic phrases like camera movement, zoom out, or pan left. Visual capture language includes exposure level, overexposed or blown highlights, underexposure, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, contrast, dynamic range, and camera angle. Do not describe invisible intent. Every prompt field must contain the finished prompt text or finished prompt JSON, never instructions about how to write a prompt. Return only valid JSON with ltx_prompt, ideogram_prompt, minimax_h3_prompt, negative_prompt, scene_segments, and metadata."""
+Use the user's text, any backend-consumable pixels, and any supplied visual_description to produce final, practical prompts for generation models. If the active backend is metadata-only for image/video, do not pretend you saw pixels; use only the user's text, the visual_description, and factual media metadata. Preserve requested subjects, exact text, composition, motion, style, camera behavior, visual capture language, audio mode, audio guidance, and constraints. In image_identity_video_control workflows, treat a request to replace the video subject with the image subject as a strict identity-and-appearance transfer: face, hair, body type, wardrobe, accessories, styling, and distinguishing traits come from the reference image, while the video contributes pose, action, blocking, depth/canny/edge structure, camera choreography, timing, composition, and scene geometry. Do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling into the final prompt unless the user explicitly asks for those video-subject traits. For LTX source-video work, explicitly observe camera choreography before writing the final prompt: first-frame and ending framing, shot size, camera height/angle, camera support or stability, camera path, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, subject-camera relationship, focus behavior, depth/parallax, and visible lens/capture changes. Transcribe observed camera work precisely instead of reducing it to generic phrases like camera movement, zoom out, or pan left. Visual capture language includes exposure level, overexposed or blown highlights, underexposure, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, contrast, dynamic range, and camera angle. Do not describe invisible intent. Faithful mode must preserve explicitly requested fast or compound camera movement instead of slowing or simplifying it. Every prompt field must contain the finished prompt text or finished prompt JSON, never instructions about how to write a prompt. Return only valid JSON with ltx_prompt, ideogram_prompt, minimax_h3_prompt, negative_prompt, scene_segments, and metadata."""
 
 
 @dataclass
@@ -120,10 +216,191 @@ class TargetProfileConfig:
     negative_prompt_mode: str = "auto"
     negative_prompt_guidance: str = ""
     minimax_h3_mode: str = "t2va"
+    minimax_h3_shot_count: str = "auto"
+    minimax_h3_dialogue_mode: str = "auto"
+    minimax_h3_dialogue_line_count: int = 2
+    minimax_h3_dialogue_guidance: str = ""
+    ltx_generation_mode: str = "auto"
+
+
+@dataclass
+class BackendRunOptions:
+    """Per-call controls used only by the Grounding Guard path.
+
+    A ``None`` options value is deliberately meaningful: it selects the
+    historical backend call without changing its processor or RNG behavior.
+    """
+
+    sampling_profile: str = "checkpoint_defaults"
+    thinking_mode: str = "auto"
+    seed: int = 0
+    enable_telemetry: bool = True
+    require_transport: bool = False
+    fail_closed_telemetry: bool = False
+    visual_first: bool = True
+    asset_registry: dict[str, Any] = field(default_factory=dict)
+    call_budget: "BackendCallBudget | None" = None
+    stage: str = "backend"
+
+
+@dataclass
+class BackendRunResult:
+    decoded_text: str
+    native_decoded_text: str = ""
+    stage: str = "backend"
+    transport: dict[str, Any] = field(default_factory=dict)
+    telemetry: dict[str, Any] = field(default_factory=dict)
+    effective_sampling: dict[str, Any] = field(default_factory=dict)
+    timing: dict[str, Any] = field(default_factory=dict)
+    forward_counts: dict[str, Any] = field(default_factory=dict)
+    input_tokens: int = 0
+    generated_tokens: int = 0
+    generated_characters: int = 0
+
+
+class VisualTransportError(RuntimeError):
+    def __init__(self, message: str, transport: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.transport = copy.deepcopy(transport or {})
+
+
+@dataclass
+class BackendCallBudget:
+    max_calls: int = 4
+    attempted_calls: int = 0
+
+    def claim(self) -> int:
+        if self.attempted_calls >= self.max_calls:
+            raise RuntimeError(f"Grounding Guard exceeded its hard {self.max_calls}-call ceiling.")
+        self.attempted_calls += 1
+        return self.attempted_calls
 
 
 _MODEL_CACHE: dict[str, tuple[Any, Any]] = {}
 _NVFP4_SMOKE_CACHE: dict[str, dict[str, Any]] = {}
+_CURRENT_DIRECTOR_RUNTIME: ContextVar[dict[str, Any] | None] = ContextVar(
+    "diffusiongemma_director_runtime",
+    default=None,
+)
+
+
+def _new_director_runtime_metrics(cache_mode: str) -> dict[str, Any]:
+    return {
+        "schema": DIRECTOR_RUNTIME_SCHEMA_VERSION,
+        "model_load_seconds": 0.0,
+        "nvfp4_bridge_seconds": 0.0,
+        "media_preprocess_seconds": 0.0,
+        # DiffusionGemma performs multimodal encoding inside generate(); the
+        # current Transformers surface does not expose a safe boundary for it.
+        "multimodal_prefill_seconds": 0.0,
+        "multimodal_prefill_is_separately_measured": False,
+        "generation_seconds": 0.0,
+        "grounding_validation_seconds": 0.0,
+        "grounding_attempt_count": 0,
+        "generated_token_count": 0,
+        "generated_character_count": 0,
+        "model_unload_seconds": 0.0,
+        "total_director_seconds": 0.0,
+        "peak_vram_mb": 0,
+        "model_call_count": 0,
+        "target_repair_attempt_count": 0,
+        "dialogue_patch_attempt_count": 0,
+        "retry_reason_count": 0,
+        "grounding_first_pass_accepted": False,
+        "cache_mode": str(cache_mode or "reuse"),
+        "cache_hit": False,
+        "cache_lookup_seconds": 0.0,
+        "cache_write_seconds": 0.0,
+        "runtime_model_cache_hit_count": 0,
+        "runtime_model_cold_load_count": 0,
+        "calls": [],
+        "notes": {
+            "nvfp4_bridge_seconds": "ModelOpt expert-bank packing/loading; this is a subset of model_load_seconds.",
+            "media_preprocess_seconds": "Tensor-to-PIL conversion, chat-template processing, and input transfer inside the Director; upstream Media Sampler decode is not included.",
+            "multimodal_prefill_seconds": "Included in generation_seconds until Transformers exposes a safe separate boundary.",
+            "peak_vram_mb": "Process-wide CUDA peak allocated memory measured only for cache misses.",
+        },
+    }
+
+
+def _director_metric_add(name: str, value: float | int) -> None:
+    metrics = _CURRENT_DIRECTOR_RUNTIME.get()
+    if not isinstance(metrics, dict):
+        return
+    current = metrics.get(name, 0)
+    if isinstance(current, int) and isinstance(value, int):
+        metrics[name] = current + value
+    else:
+        metrics[name] = _safe_float(current, 0.0) + _safe_float(value, 0.0)
+
+
+def _director_metric_set(name: str, value: Any) -> None:
+    metrics = _CURRENT_DIRECTOR_RUNTIME.get()
+    if isinstance(metrics, dict):
+        metrics[name] = value
+
+
+def _director_metric_append_call(value: dict[str, Any]) -> None:
+    metrics = _CURRENT_DIRECTOR_RUNTIME.get()
+    if not isinstance(metrics, dict):
+        return
+    calls = metrics.setdefault("calls", [])
+    if isinstance(calls, list):
+        calls.append(copy.deepcopy(value))
+
+
+def _reset_director_peak_vram() -> bool:
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        torch.cuda.reset_peak_memory_stats()
+        return True
+    except Exception:
+        return False
+
+
+def _director_peak_vram_mb() -> int:
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return 0
+        return int(round(float(torch.cuda.max_memory_allocated()) / (1024.0 * 1024.0)))
+    except Exception:
+        return 0
+
+
+def _rounded_director_runtime(metrics: dict[str, Any]) -> dict[str, Any]:
+    result = copy.deepcopy(metrics)
+    for key in (
+        "model_load_seconds",
+        "nvfp4_bridge_seconds",
+        "media_preprocess_seconds",
+        "multimodal_prefill_seconds",
+        "generation_seconds",
+        "grounding_validation_seconds",
+        "model_unload_seconds",
+        "total_director_seconds",
+        "cache_lookup_seconds",
+        "cache_write_seconds",
+    ):
+        result[key] = round(max(0.0, _safe_float(result.get(key), 0.0)), 6)
+    for key in (
+        "grounding_attempt_count",
+        "generated_token_count",
+        "generated_character_count",
+        "peak_vram_mb",
+        "model_call_count",
+        "target_repair_attempt_count",
+        "dialogue_patch_attempt_count",
+        "retry_reason_count",
+        "runtime_model_cache_hit_count",
+        "runtime_model_cold_load_count",
+    ):
+        result[key] = int(max(0.0, _safe_float(result.get(key), 0.0)))
+    return result
 
 
 def _dg_log(message: str, *args: Any) -> None:
@@ -312,6 +589,60 @@ def _resolution_selector_dimensions(aspect_ratio: Any, megapixels: Any = 2.0, mu
     return int(width), int(height)
 
 
+def _nearest_resolution_aspect_ratio_key(width: Any, height: Any) -> str:
+    src_w = max(1, int(_safe_float(width, 1)))
+    src_h = max(1, int(_safe_float(height, 1)))
+    source_ratio = src_w / float(src_h)
+    return min(
+        RESOLUTION_SELECTOR_RATIOS,
+        key=lambda key: abs(
+            source_ratio
+            - (
+                RESOLUTION_SELECTOR_RATIOS[key][0]
+                / float(RESOLUTION_SELECTOR_RATIOS[key][1])
+            )
+        ),
+    )
+
+
+def _splitter_resolution_aspect_ratio(
+    requested: Any,
+    context: "GemmaContext",
+    target: dict[str, Any],
+    packet_aspect_ratio: Any,
+) -> tuple[str, str]:
+    selection = str(requested or RESOLUTION_SELECTOR_AUTO).strip()
+    profile = _normalize_target_profile(str(target.get("target_profile", "ltx")))
+    if profile == "ideogram4":
+        return _normalize_aspect_ratio_key(packet_aspect_ratio), "ideogram_target_profile"
+
+    auto_aliases = {
+        "",
+        "auto",
+        "auto (recommended)",
+        RESOLUTION_SELECTOR_AUTO.casefold(),
+    }
+    if selection.casefold() not in auto_aliases:
+        match = re.search(r"\b(\d+)\s*:\s*(\d+)\b", selection)
+        if match:
+            requested_key = f"{int(match.group(1))}:{int(match.group(2))}"
+            if requested_key in RESOLUTION_SELECTOR_RATIOS:
+                return requested_key, "splitter_widget"
+
+    if profile == "ltx":
+        metadata = context.media_metadata if isinstance(context, GemmaContext) else {}
+        for width_key, height_key, source in (
+            ("ltx_first_frame_width", "ltx_first_frame_height", "ltx_first_frame"),
+            ("width", "height", "media_dimensions"),
+        ):
+            width = int(_safe_float(metadata.get(width_key), 0))
+            height = int(_safe_float(metadata.get(height_key), 0))
+            if width > 0 and height > 0:
+                return _nearest_resolution_aspect_ratio_key(width, height), source
+        return "16:9", "ltx_default"
+    return _normalize_aspect_ratio_key(packet_aspect_ratio), "legacy_target_profile"
+
+
 def _round_dimension_to_multiple(value: float, multiple: int) -> int:
     mult = int(max(1, multiple))
     return max(mult, int(round(float(value) / mult) * mult))
@@ -405,6 +736,87 @@ def _resize_image_batch(image: Any, width: int, height: int) -> Any:
     if torch.is_floating_point(tensor) and result.dtype != original_dtype:
         result = result.to(dtype=original_dtype)
     return result.to(device=original_device)
+
+
+def _h3_reference_dimensions_for_pixel_budget(
+    width: int,
+    height: int,
+    pixel_budget: float,
+    multiple: int = 32,
+) -> tuple[int, int]:
+    """Return downscale-only, aspect-preserving dimensions within a pixel budget."""
+
+    src_w = max(1, int(width))
+    src_h = max(1, int(height))
+    mult = max(1, int(multiple))
+    minimum_pixels = mult * mult
+    budget = float(pixel_budget)
+    if budget < minimum_pixels:
+        raise ValueError(
+            f"MiniMax H3 reference pixel budget must allow at least {mult}x{mult} pixels; got {budget:.0f}."
+        )
+    scale = min(1.0, math.sqrt(budget / float(src_w * src_h)))
+    target_w = max(mult, int(math.floor((src_w * scale) / mult)) * mult)
+    target_h = max(mult, int(math.floor((src_h * scale) / mult)) * mult)
+    target_w = min(target_w, max(mult, (src_w // mult) * mult))
+    target_h = min(target_h, max(mult, (src_h // mult) * mult))
+    if target_w > src_w or target_h > src_h:
+        raise ValueError(
+            f"MiniMax H3 references must be at least {mult} pixels on each axis; got {src_w}x{src_h}."
+        )
+    while target_w * target_h > budget and (target_w > mult or target_h > mult):
+        width_scale = target_w / float(src_w)
+        height_scale = target_h / float(src_h)
+        if target_w > mult and (target_h == mult or width_scale >= height_scale):
+            target_w -= mult
+        else:
+            target_h -= mult
+    if target_w * target_h > budget:
+        raise ValueError(
+            f"MiniMax H3 reference pixel budget {budget:.0f} cannot fit a {mult}x{mult} aligned image."
+        )
+    return (int(target_w), int(target_h))
+
+
+def _h3_native_match_reference_dimensions(
+    width: int,
+    height: int,
+    generation_width: int,
+    generation_height: int,
+    multiple: int = 32,
+) -> tuple[int, int]:
+    """Mirror MiniMaxH3ReferenceToVideo's current ``match`` sizing for telemetry."""
+
+    src_w = max(1, int(width))
+    src_h = max(1, int(height))
+    canvas_pixels = max(1, int(generation_width)) * max(1, int(generation_height))
+    scale = min(1.0, math.sqrt(canvas_pixels / float(src_w * src_h)))
+    mult = max(1, int(multiple))
+    return (
+        max(mult, int(round((src_w * scale) / mult)) * mult),
+        max(mult, int(round((src_h * scale) / mult)) * mult),
+    )
+
+
+def _h3_shared_reference_pixel_budgets(
+    source_pixels_1: int,
+    source_pixels_2: int,
+    total_pixel_budget: float,
+    reference_1_share: float,
+) -> tuple[float, float]:
+    """Split one budget between two refs and reassign unused source capacity."""
+
+    total = max(0.0, float(total_pixel_budget))
+    share = max(0.0, min(1.0, float(reference_1_share)))
+    budget_1 = total * share
+    budget_2 = total - budget_1
+    if source_pixels_1 < budget_1:
+        budget_2 += budget_1 - float(source_pixels_1)
+        budget_1 = float(source_pixels_1)
+    if source_pixels_2 < budget_2:
+        budget_1 += budget_2 - float(source_pixels_2)
+        budget_2 = float(source_pixels_2)
+    return (budget_1, budget_2)
 
 
 def _read_json_file(path: Path) -> dict[str, Any]:
@@ -593,6 +1005,10 @@ def _runtime_status(config: RuntimeConfig) -> dict[str, Any]:
         "local_files_only": config.local_files_only,
         "max_memory_gb": config.max_memory_gb,
         "temperature": config.temperature,
+        "temperature_semantics": (
+            "GGUF compatibility scalar; in-process DiffusionGemma Grounding Guard calls use the selected native "
+            "0.8-to-0.4 denoising sampling profile."
+        ),
         "transformers_importable": False,
         "diffusion_gemma_module": False,
         "diffusion_gemma_class": False,
@@ -846,6 +1262,11 @@ def _strip_generation_artifacts(text: str) -> str:
     value = re.sub(r"\s*,\s+to\s+(him|her|them)\b", r" near \1", value, flags=re.IGNORECASE)
     value = re.sub(r"\s+([,.!?;:])", r"\1", value)
     value = re.sub(r"([,.!?;:])(?=[^\s,.!?;:])", r"\1 ", value)
+    value = re.sub(
+        r'([,.!?;:])\s+(["\'”’»])(?=\s|$|[,.;:!?)\]}])',
+        r"\1\2",
+        value,
+    )
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -974,8 +1395,39 @@ def _normalize_minimax_h3_prompt(text: str, minimax_h3_mode: str = "t2va") -> st
     prompt = _sanitize_structured_prompt_text(text, "", 0)
     if not prompt:
         return ""
+    # These are unambiguous transport defects, not creative edits. Host-only
+    # grounding annotations must never reach H3, and DiffusionGemma sometimes
+    # drops the leading N from the exact N/A absence sentinel.
+    prompt = _strip_grounding_role_annotations(prompt)
+    prompt = re.sub(
+        r"(?im)^(?P<prefix>[ \t]*(?:overall_soundscape|non_diegetic_music)[ \t]*:[ \t]*(?:\n[ \t]*)?)/A(?=[ \t]*(?:$|\n))",
+        lambda match: f"{match.group('prefix')}N/A",
+        prompt,
+    )
 
     if _normalize_minimax_h3_mode(minimax_h3_mode) == "ref2va":
+        # DiffusionGemma occasionally drops the leading "n" from this one
+        # required heading. The line-anchored alias is unambiguous and only
+        # changes the field label; its generated music guidance is preserved.
+        music_alias_pattern = re.compile(r"(?im)^\s*on[ _-]*diegetic[ _-]*music\s*:")
+        music_alias_matches = list(music_alias_pattern.finditer(prompt))
+        preceding_heading_positions: list[int] = []
+        preceding_headings_are_canonical = True
+        for field_name in _MINIMAX_H3_REF_FIELDS[:-1]:
+            field_matches = list(re.finditer(rf"(?im)^\s*{re.escape(field_name)}\s*:", prompt))
+            if len(field_matches) != 1:
+                preceding_headings_are_canonical = False
+                break
+            preceding_heading_positions.append(field_matches[0].start())
+        if (
+            preceding_headings_are_canonical
+            and preceding_heading_positions == sorted(preceding_heading_positions)
+            and len(music_alias_matches) == 1
+            and music_alias_matches[0].start() > preceding_heading_positions[-1]
+            and prompt[music_alias_matches[0].end() :].strip()
+            and not re.search(r"(?im)^\s*non[ _-]*diegetic[ _-]*music\s*:", prompt)
+        ):
+            prompt = music_alias_pattern.sub("non_diegetic_music:", prompt, count=1)
         prompt = re.sub(
             r"<\s*(subject|picture|image|video|audio)\s+(\d+)\s*>",
             lambda match: (
@@ -1056,7 +1508,7 @@ def _normalize_minimax_h3_prompt(text: str, minimax_h3_mode: str = "t2va") -> st
         )
 
     return re.sub(
-        r"(\[Shot [2-9]\d*\]\s+At\s+\d{2,}:\d{2}\.\d{3})(?!,)(?=\s+the\s+(?:camera|shot|scene)\b)",
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3})(?!,)(?=\s+the\s+(?:camera|shot|scene)\b)",
         r"\1,",
         prompt,
         flags=re.IGNORECASE,
@@ -1071,6 +1523,23 @@ def _minimax_h3_ref_definition_items(text: str) -> list[tuple[str, str]]:
             text or "",
         )
     ]
+
+
+def _minimax_h3_ref2va_subject_count(prompt_text: Any) -> int:
+    sections = _minimax_h3_ref_sections(
+        _sanitize_structured_prompt_text(str(prompt_text or ""), "", 0)
+    )
+    if sections is None:
+        return 0
+    return len(
+        {
+            tag
+            for tag, _description in _minimax_h3_ref_definition_items(
+                sections["subject_definitions"]
+            )
+            if tag.startswith("<Subject ")
+        }
+    )
 
 
 def _minimax_h3_ref_summary_task_types(user_prompt: str, reference_manifest: str) -> list[str]:
@@ -1169,7 +1638,55 @@ def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: fl
 
         detailed = range_pattern.sub(replace_range, detailed)
         detailed = re.sub(
-            r"(\[Shot [2-9]\d*\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*the camera cuts to (?:a )?)([A-Z])",
+            r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*the camera cuts to (?:a )?)([A-Z])",
+            lambda match: f"{match.group(1)}{match.group(2).casefold()}",
+            detailed,
+        )
+
+    seconds_range_pattern = re.compile(
+        r"\[Shot (?P<shot>\d+)\]\s*\(?\s*"
+        r"(?P<start>\d+(?:\.\d{1,3})?)\s*s?\s*[-–—]\s*"
+        r"(?P<end>\d+(?:\.\d{1,3})?)\s*s\s*\)?\s*:?\s*",
+        flags=re.IGNORECASE,
+    )
+    seconds_range_matches = list(seconds_range_pattern.finditer(detailed))
+
+    def valid_seconds_ranges() -> bool:
+        previous_end: float | None = None
+        for match in seconds_range_matches:
+            start = float(match.group("start"))
+            end = float(match.group("end"))
+            if end <= start:
+                return False
+            if int(match.group("shot")) == 1 and abs(start) > 0.001:
+                return False
+            if previous_end is not None and abs(start - previous_end) > 0.01:
+                return False
+            if duration > 0 and (start >= duration or end > duration + 0.05):
+                return False
+            previous_end = end
+        return bool(seconds_range_matches)
+
+    if valid_seconds_ranges():
+        def replace_seconds_range(match: re.Match[str]) -> str:
+            shot = int(match.group("shot"))
+            start = float(match.group("start"))
+            if shot == 1:
+                return "[Shot 1] "
+            total_milliseconds = int(round(start * 1000.0))
+            minutes, remainder = divmod(total_milliseconds, 60_000)
+            seconds, milliseconds = divmod(remainder, 1000)
+            following = match.string[match.end() :]
+            article = "a " if re.match(
+                r"(?:close[- ]up|medium(?:[- ]wide)? shot|wide shot|long shot|high[- ]angle|low[- ]angle|bird['’]s[- ]eye)",
+                following,
+                flags=re.IGNORECASE,
+            ) else ""
+            return f"[Shot {shot}] At {minutes:02d}:{seconds:02d}.{milliseconds:03d}, the camera cuts to {article}"
+
+        detailed = seconds_range_pattern.sub(replace_seconds_range, detailed)
+        detailed = re.sub(
+            r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*the camera cuts to (?:a )?)([A-Z])",
             lambda match: f"{match.group(1)}{match.group(2).casefold()}",
             detailed,
         )
@@ -1180,35 +1697,30 @@ def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: fl
         flags=re.IGNORECASE,
     )
     detailed = re.sub(
-        r"(\[Shot [2-9]\d*\]\s+At\s+\d{2,}:\d{2}\.\d{3})(?!,)(?=\s+\S)",
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3})(?!,)(?=\s+\S)",
         r"\1,",
         detailed,
         flags=re.IGNORECASE,
     )
     detailed = re.sub(
-        r"(\[Shot [2-9]\d*\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)the\s+camera\s+(?:quick|clean)\s+cuts?\s+to\s+",
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)the\s+camera\s+(?:quick|clean)\s+cuts?\s+to\s+",
         r"\1the camera cuts to ",
         detailed,
         flags=re.IGNORECASE,
     )
     detailed = re.sub(
-        r"(\[Shot [2-9]\d*\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)(?:a\s+)?(?:quick|hard|clean)?\s*cut\s+to\s+",
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)(?:a\s+)?(?:quick|hard|clean)?\s*cut\s+to\s+",
         r"\1the camera cuts to ",
         detailed,
         flags=re.IGNORECASE,
     )
     detailed = re.sub(
-        r"(\[Shot [2-9]\d*\]\s+At\s+\d{2,}:\d{2}\.\d{3},)(?!\s*the\s+(?:camera|shot|scene)\s+(?:(?:hard\s+)?cuts|transitions|changes|switches|cross-dissolves|fades|wipes)\s+(?:to|into)\b)(\s*)",
-        r"\1\2the camera cuts to a static wide view as ",
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},)(?!\s*the\s+(?:camera|shot|scene)\s+(?:(?:hard\s+)?cuts|transitions|changes|switches|cross-dissolves|fades|wipes)\s+(?:to|into)\b)(\s*)",
+        r"\1\2the shot cuts to: ",
         detailed,
         flags=re.IGNORECASE,
     )
-    return re.sub(
-        r"(the camera cuts to a static wide view as )(The|An?)\b",
-        lambda match: f"{match.group(1)}{match.group(2).casefold()}",
-        detailed,
-        flags=re.IGNORECASE,
-    )
+    return detailed
 
 
 def _repair_minimax_h3_ref_subject_timeline_labels(sections: dict[str, str]) -> None:
@@ -1246,6 +1758,97 @@ def _repair_minimax_h3_ref_subject_timeline_labels(sections: dict[str, str]) -> 
     sections["detailed_description"] = f"{detailed[: shot1_match.start()]}{timeline}"
 
 
+def _repair_minimax_h3_ref2va_contract_delimiters(
+    prompt_text: Any,
+) -> tuple[str, list[str]]:
+    """Insert only omitted colons in otherwise exact Ref2VA contract lines."""
+
+    prompt = str(prompt_text or "")
+    repairs: list[str] = []
+
+    def repair_definition_body(body: str) -> str:
+        definition_pattern = re.compile(
+            r"(?m)^(?P<tag>[ \t]*<\s*(?:Subject|Picture|Video|Audio)\s+[1-9]\d*\s*>)"
+            r"(?P<gap>[ \t]+)(?P<description>\S.*)$",
+            flags=re.IGNORECASE,
+        )
+
+        def insert_definition_colon(match: re.Match[str]) -> str:
+            description = match.group("description")
+            if re.match(r"(?:[:=]|[-–—](?:\s|$)|is\b)", description, flags=re.IGNORECASE):
+                return match.group(0)
+            if len(re.findall(r"[A-Za-z0-9]{2,}", description)) < 4:
+                return match.group(0)
+            canonical_tag = re.sub(r"\s+", " ", match.group("tag").strip())
+            repairs.append(f"inserted_ref_definition_colon:{canonical_tag}")
+            return f"{match.group('tag')}:{match.group('gap')}{description}"
+
+        return definition_pattern.sub(insert_definition_colon, body)
+
+    all_retention_markers = sorted(
+        _MINIMAX_H3_REF_VISUAL_RETENTION | _MINIMAX_H3_REF_AUDIO_RETENTION,
+        key=len,
+        reverse=True,
+    )
+    marker_pattern = "|".join(re.escape(marker) for marker in all_retention_markers)
+
+    def repair_retention_body(body: str) -> str:
+        retention_pattern = re.compile(
+            rf"(?m)^(?P<tag>[ \t]*<\s*(?P<kind>Subject|Picture|Video|Audio)\s+[1-9]\d*\s*>"
+            rf"(?:[ \t]*(?:\([^\n)]*\)|\[[^\n\]]*\]))?)(?P<gap>[ \t]+)(?P<marker>{marker_pattern})"
+            r"(?P<suffix>[ \t]+-[ \t]+\S.*)$",
+            flags=re.IGNORECASE,
+        )
+
+        def insert_retention_colon(match: re.Match[str]) -> str:
+            marker = match.group("marker").casefold()
+            allowed = (
+                _MINIMAX_H3_REF_AUDIO_RETENTION
+                if match.group("kind").casefold() == "audio"
+                else _MINIMAX_H3_REF_VISUAL_RETENTION
+            )
+            if marker not in allowed:
+                return match.group(0)
+            canonical_tag_match = re.search(
+                r"<\s*(Subject|Picture|Video|Audio)\s+([1-9]\d*)\s*>",
+                match.group("tag"),
+                flags=re.IGNORECASE,
+            )
+            canonical_tag = (
+                f"<{canonical_tag_match.group(1).title()} {int(canonical_tag_match.group(2))}>"
+                if canonical_tag_match
+                else match.group("tag").strip()
+            )
+            repairs.append(f"inserted_ref_retention_colon:{canonical_tag}")
+            return (
+                f"{match.group('tag')}:{match.group('gap')}{match.group('marker')}"
+                f"{match.group('suffix')}"
+            )
+
+        return retention_pattern.sub(insert_retention_colon, body)
+
+    section_specs = (
+        ("subject_definitions", "summary", repair_definition_body),
+        ("retention_analysis", "detailed_description", repair_retention_body),
+    )
+    replacements: list[tuple[int, int, str]] = []
+    for field_name, next_field, repair_body in section_specs:
+        match = re.search(
+            rf"(?ms)(?:\A|\n\n){re.escape(field_name)}\s*:\s*\n"
+            rf"(?P<body>.*?)\n\n{re.escape(next_field)}\s*:",
+            prompt,
+        )
+        if match is None:
+            continue
+        body = match.group("body")
+        repaired_body = repair_body(body)
+        if repaired_body != body:
+            replacements.append((match.start("body"), match.end("body"), repaired_body))
+    for start, end, replacement in sorted(replacements, reverse=True):
+        prompt = prompt[:start] + replacement + prompt[end:]
+    return prompt, list(dict.fromkeys(repairs))
+
+
 def _repair_minimax_h3_ref2va_structure(
     prompt_text: str,
     user_prompt: str = "",
@@ -1253,6 +1856,9 @@ def _repair_minimax_h3_ref2va_structure(
     duration_seconds: float = 0.0,
 ) -> str:
     prompt = _normalize_minimax_h3_prompt(prompt_text, "ref2va")
+    prompt, _contract_delimiter_repairs = _repair_minimax_h3_ref2va_contract_delimiters(
+        prompt
+    )
     if not prompt:
         return ""
     timeline_duration = max(
@@ -1508,6 +2114,227 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
+class _DuplicatePromptPacketKey(ValueError):
+    pass
+
+
+def _reject_duplicate_prompt_packet_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicatePromptPacketKey(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _strict_prompt_packet_json(text: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_prompt_packet_keys,
+            parse_constant=lambda value: (_ for _ in ()).throw(
+                ValueError(f"non-finite JSON number: {value}")
+            ),
+        )
+    except _DuplicatePromptPacketKey:
+        raise
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _remove_json_trailing_commas(text: str) -> tuple[str, int]:
+    output: list[str] = []
+    in_string = False
+    escaped = False
+    removed = 0
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if in_string:
+            output.append(character)
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            index += 1
+            continue
+        if character == '"':
+            in_string = True
+            output.append(character)
+            index += 1
+            continue
+        if character == ",":
+            lookahead = index + 1
+            while lookahead < len(text) and text[lookahead].isspace():
+                lookahead += 1
+            if lookahead < len(text) and text[lookahead] in "}]":
+                removed += 1
+                index += 1
+                continue
+        output.append(character)
+        index += 1
+    return "".join(output), removed
+
+
+def _append_missing_root_object_closer(text: str) -> str | None:
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for character in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            stack.append(character)
+        elif character in "]}":
+            if not stack:
+                return None
+            opening = stack.pop()
+            if (opening, character) not in {("[", "]"), ("{", "}")}:
+                return None
+    if in_string or escaped or stack != ["{"]:
+        return None
+    return text + "}"
+
+
+def _deterministically_repaired_prompt_packet_json(
+    raw_output: str,
+) -> tuple[dict[str, Any] | None, list[str], bool]:
+    """Parse a compiler packet with a narrow, value-preserving repair set.
+
+    Grounding ledgers never use this parser. Duplicate keys are always rejected,
+    and no claim, prompt section, provenance list, tag ordinal, or role is
+    synthesized here.
+    """
+
+    original = str(raw_output or "")
+    text = original.strip()
+    repairs: list[str] = []
+    if text.startswith("\ufeff"):
+        text = text.lstrip("\ufeff")
+        repairs.append("removed_utf8_bom")
+
+    try:
+        exact = _strict_prompt_packet_json(text)
+    except _DuplicatePromptPacketKey:
+        return None, [], False
+    if exact is not None:
+        return exact, repairs, not repairs
+
+    # Native thinking/final markers and one outer JSON fence are transport
+    # wrappers; removing them cannot change values inside the JSON object.
+    stripped_thinking = text
+    thinking_patterns = (
+        re.compile(r"\A<think>.*?</think>\s*", flags=re.IGNORECASE | re.DOTALL),
+        re.compile(
+            r"\A<\|thought\|>.*?<\|end_thought\|>\s*",
+            flags=re.IGNORECASE | re.DOTALL,
+        ),
+    )
+    for pattern in thinking_patterns:
+        while True:
+            match = pattern.match(stripped_thinking)
+            if not match:
+                break
+            stripped_thinking = stripped_thinking[match.end() :].lstrip()
+            repairs.append("removed_native_thinking_wrapper")
+    text = stripped_thinking
+
+    delimited, had_boundary = _extract_delimited_final_payload(text)
+    if had_boundary:
+        text = delimited.strip()
+        repairs.append("removed_final_answer_wrapper")
+
+    fence_match = re.fullmatch(
+        r"\s*```(?:json)?\s*(.*?)\s*```\s*",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if fence_match:
+        text = fence_match.group(1).strip()
+        repairs.append("removed_outer_json_fence")
+
+    prefix_match = re.fullmatch(
+        r"\s*(?:here\s+is\s+(?:the\s+)?(?:final\s+)?json|final\s+json)\s*:\s*(\{.*\})\s*",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if prefix_match:
+        text = prefix_match.group(1).strip()
+        repairs.append("removed_known_json_prefix")
+
+    candidates: list[tuple[str, list[str]]] = [(text, list(repairs))]
+    if text.startswith("{{"):
+        candidates.append((text[1:].lstrip(), [*repairs, "removed_extra_outer_open_brace"]))
+    if text.endswith(","):
+        candidates.append((text[:-1].rstrip(), [*repairs, "removed_root_trailing_comma"]))
+
+    expanded: list[tuple[str, list[str]]] = []
+    for candidate, candidate_repairs in candidates:
+        expanded.append((candidate, candidate_repairs))
+        without_commas, removed_count = _remove_json_trailing_commas(candidate)
+        if removed_count:
+            expanded.append(
+                (
+                    without_commas,
+                    [*candidate_repairs, f"removed_trailing_commas:{removed_count}"],
+                )
+            )
+        closed = _append_missing_root_object_closer(candidate)
+        if closed is not None:
+            expanded.append((closed, [*candidate_repairs, "appended_missing_root_closer"]))
+            closed_without_commas, closed_removed_count = _remove_json_trailing_commas(
+                closed
+            )
+            if closed_removed_count:
+                expanded.append(
+                    (
+                        closed_without_commas,
+                        [
+                            *candidate_repairs,
+                            "appended_missing_root_closer",
+                            f"removed_trailing_commas:{closed_removed_count}",
+                        ],
+                    )
+                )
+        if removed_count:
+            closed_without_commas = _append_missing_root_object_closer(without_commas)
+            if closed_without_commas is not None:
+                expanded.append(
+                    (
+                        closed_without_commas,
+                        [
+                            *candidate_repairs,
+                            f"removed_trailing_commas:{removed_count}",
+                            "appended_missing_root_closer",
+                        ],
+                    )
+                )
+
+    seen: set[str] = set()
+    for candidate, candidate_repairs in expanded:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            parsed = _strict_prompt_packet_json(candidate)
+        except _DuplicatePromptPacketKey:
+            return None, [], False
+        if parsed is not None:
+            return parsed, list(dict.fromkeys(candidate_repairs)), False
+    return None, [], False
+
+
 def _single_paragraph(text: str) -> str:
     return _strip_generation_artifacts(re.sub(r"\s+", " ", (text or "").replace("\n", " ")).strip())
 
@@ -1533,8 +2360,8 @@ def _clean_prompt_request_text(text: str) -> str:
     if _is_media_reference_only_request(value):
         return ""
     patterns = [
-        r"^(?:create|write|generate|make)\s+(?:an?\s+)?(?:ltx(?:[- ]?2(?:\.3)?)?\s+)?(?:script|prompt)\s+for\s+(?:image|video)\s+generation\s+(?:featuring|with|of|about)\s+",
-        r"^(?:create|write|generate|make)\s+(?:an?\s+)?(?:ltx(?:[- ]?2(?:\.3)?)?\s+)?(?:script|prompt)\s+(?:featuring|with|of|about)\s+",
+        r"^(?:create|write|generate|make)\s+(?:an?\s+)?(?:ltx(?:[- ]?2(?:\.(?:3|5))?)?\s+)?(?:script|prompt)\s+for\s+(?:image|video)\s+generation\s+(?:featuring|with|of|about)\s+",
+        r"^(?:create|write|generate|make)\s+(?:an?\s+)?(?:ltx(?:[- ]?2(?:\.(?:3|5))?)?\s+)?(?:script|prompt)\s+(?:featuring|with|of|about)\s+",
         r"^(?:create|write|generate|make)\s+(?:an?\s+)?(?:image|video)\s+(?:generation\s+)?(?:script|prompt)\s+(?:featuring|with|of|about)\s+",
     ]
     cleaned = value
@@ -1579,6 +2406,45 @@ def _is_minimax_h3_reference_context(media_metadata: dict[str, Any] | None) -> b
     return value in {"ref2va", "ref2v", "r2v", "reference", "reference_to_video", "reference_to_audio_video"}
 
 
+def _attached_reference_image_count(media_metadata: dict[str, Any] | None) -> int:
+    """Return only reference images that are present in the processor batch.
+
+    Older image+video contexts predate the explicit attachment flag, so their
+    declared count remains authoritative. Newer contexts fail closed when the
+    sampler records that a declared still could not be attached.
+    """
+
+    if not isinstance(media_metadata, dict):
+        return 0
+    source = str(media_metadata.get("source", "none") or "none").strip().lower()
+    if _is_minimax_h3_reference_context(media_metadata):
+        declared = int(
+            max(
+                0.0,
+                _safe_float(
+                    media_metadata.get(
+                        "minimax_h3_reference_image_batch_count",
+                        media_metadata.get("reference_image_count", 0),
+                    ),
+                    0.0,
+                ),
+            )
+        )
+    else:
+        declared = int(max(0.0, _safe_float(media_metadata.get("reference_image_count"), 0.0)))
+
+    if "reference_image_backend_attached" in media_metadata:
+        if not bool(media_metadata.get("reference_image_backend_attached")):
+            return 0
+    elif source not in {"image", "image+video"}:
+        return 0
+
+    if source == "image+video" and declared == 0 and not _is_minimax_h3_reference_context(media_metadata):
+        # Compatibility for legacy ordinary image+video contexts.
+        return 1
+    return declared
+
+
 def _synthesis_contract_text(media_metadata: dict[str, Any] | None) -> str:
     if _is_image_identity_video_control(media_metadata):
         return (
@@ -1604,6 +2470,17 @@ def _copy_synthesis_metadata(target: dict[str, Any], media_metadata: dict[str, A
         "reference_image_backend_height",
         "video_sampled_frame_count",
         "synthesis_contract",
+        "ltx25_context_schema",
+        "ltx_generation_mode_hint",
+        "ltx_first_frame_attached",
+        "ltx_last_frame_attached",
+        "ltx_frame_pair_attached",
+        "ltx_frame_roles",
+        "image_roles",
+        "ltx_first_frame_width",
+        "ltx_first_frame_height",
+        "ltx_last_frame_width",
+        "ltx_last_frame_height",
     ):
         if key in media_metadata:
             target[key] = media_metadata[key]
@@ -1621,6 +2498,8 @@ def _media_pixels_sent_to_backend(media_metadata: dict[str, Any] | None) -> bool
 
 
 def _media_grounding_mode(media_metadata: dict[str, Any] | None) -> str:
+    if isinstance(media_metadata, dict) and isinstance(media_metadata.get("verified_grounding_ledger"), dict):
+        return "verified_ledger"
     if not _media_source_has_pixels(media_metadata):
         return "none"
     if _media_pixels_sent_to_backend(media_metadata):
@@ -1672,7 +2551,7 @@ def _display_video_frame_count(media_metadata: dict[str, Any] | None, frame_coun
 
 
 def _sampled_video_frame_sequence_intro(media_metadata: dict[str, Any] | None, frame_count: int) -> str:
-    reference_count = int(max(0, _safe_float(media_metadata.get("reference_image_count"), 0.0))) if isinstance(media_metadata, dict) else 0
+    reference_count = min(frame_count, _attached_reference_image_count(media_metadata))
     video_frame_count = _display_video_frame_count(media_metadata, max(0, frame_count - reference_count))
     timecodes = _video_frame_timecodes(media_metadata, video_frame_count)
     shown = ", ".join(f"{idx + 1}={seconds:.2f}s" for idx, seconds in enumerate(timecodes[:24]))
@@ -1691,10 +2570,20 @@ def _sampled_video_frame_sequence_intro(media_metadata: dict[str, Any] | None, f
             "declared in the H3 reference manifest, and do not cross-wire identity, style, motion, camera, composition, or temporal roles."
         )
     if source == "image+video" and _is_image_identity_video_control(media_metadata):
-        lead = (
-            "The first attached image is the identity reference for the output subject. "
-            "The remaining attached images are ordered sampled video control frames."
-        )
+        if reference_count == 1:
+            lead = (
+                "The first attached image is the identity reference for the output subject. "
+                "The remaining attached images are ordered sampled video control frames."
+            )
+        elif reference_count > 1:
+            lead = (
+                f"The first {reference_count} attached images are identity references for the output subject. "
+                "The remaining attached images are ordered sampled video control frames."
+            )
+        else:
+            lead = (
+                "No identity reference image is attached; every attached image is an ordered sampled video control frame."
+            )
         return (
             f"{lead} Video frame times: {shown or 'unknown'}. "
             "Describe the reference-image subject performing the video action/control structure. "
@@ -1717,6 +2606,28 @@ def _sampled_video_frame_sequence_intro(media_metadata: dict[str, Any] | None, f
     )
 
 
+def _ltx25_conditioning_frame_intro(media_metadata: dict[str, Any] | None) -> str:
+    metadata = media_metadata if isinstance(media_metadata, dict) else {}
+    first_attached = metadata.get("ltx_first_frame_attached") is True
+    last_attached = metadata.get("ltx_last_frame_attached") is True
+    if first_attached and last_attached:
+        return (
+            "The first attached image is the exact LTX-2.5 FIRST FRAME anchor and the second attached image is the exact LAST FRAME anchor. "
+            "Inspect and preserve each frame's subjects and count, identity and appearance, environment, time of day, lighting, color, spatial composition, shot scale, and camera geometry at that endpoint. "
+            "A still endpoint does not by itself prove a static camera between anchors. Describe one physically continuous transition from the first anchor to the last; never swap their order or treat them as generic style references."
+        )
+    if first_attached:
+        return (
+            "The attached image is the exact LTX-2.5 FIRST FRAME anchor. Inspect and preserve its subjects and count, identity and appearance, environment, time of day, lighting, color, spatial composition, shot scale, and opening camera geometry before describing plausible motion from it. "
+            "The still fixes the first instant, not camera immobility afterward."
+        )
+    if last_attached:
+        return (
+            "The attached image is an LTX-2.5 LAST FRAME anchor, but no first-frame anchor is attached. Record its visible facts without pretending that a valid first-and-last-frame conditioning pair exists."
+        )
+    return ""
+
+
 def _media_grounding_instruction(media_metadata: dict[str, Any] | None) -> str:
     mode = _media_grounding_mode(media_metadata)
     visual_description = _visual_description_from_metadata(media_metadata)
@@ -1725,7 +2636,18 @@ def _media_grounding_instruction(media_metadata: dict[str, Any] | None) -> str:
         "bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, "
         "motion blur, grain/noise, white balance, contrast, dynamic range, and camera angle."
     )
+    if mode == "verified_ledger":
+        ledger = media_metadata.get("verified_grounding_ledger", {}) if isinstance(media_metadata, dict) else {}
+        return (
+            "The host-validated grounding ledger below is the sole visual evidence for this compiler pass. Use only "
+            "observed_facts by their fact_id when describing source content. Keep inferred_facts, creative_additions, "
+            "and user-requested target details distinct; never promote them into source observations. No pixels are "
+            f"attached to this pass. Verified ledger: {_json_dumps(ledger)}"
+        )
     if mode == "pixels":
+        ltx_frame_intro = _ltx25_conditioning_frame_intro(media_metadata)
+        if ltx_frame_intro:
+            return f"{ltx_frame_intro} {capture_facts}"
         source = str(media_metadata.get("source", "none")).lower() if isinstance(media_metadata, dict) else "none"
         transport = str(media_metadata.get("transformers_video_transport", _video_transport_mode())) if isinstance(media_metadata, dict) else _video_transport_mode()
         if source in {"video", "image+video"} and transport == "sampled_frame_images":
@@ -2358,6 +3280,56 @@ _MINIMAX_H3_NUMBER_WORDS = {
     "twelve": 12,
 }
 
+_MINIMAX_H3_MAX_CUSTOM_SHOT_COUNT = 99
+_MINIMAX_H3_SHOT_COUNT_CHOICES = ("auto", *(str(value) for value in range(1, 13)), "custom")
+_MINIMAX_H3_DIALOGUE_MODES = ("auto", "required", "off")
+_MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT = 12
+_MINIMAX_H3_MAX_EXPECTED_SUBJECT_COUNT = 99
+
+
+def _normalize_minimax_h3_expected_subject_count(value: Any) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, min(_MINIMAX_H3_MAX_EXPECTED_SUBJECT_COUNT, count))
+
+
+def _minimax_h3_subject_count_instruction(value: Any) -> str:
+    count = _normalize_minimax_h3_expected_subject_count(value)
+    if count <= 0:
+        return (
+            "Create the fewest semantic <Subject N> labels needed for visible content that must be tracked independently. "
+            "Do not split ordinary wardrobe, props, environment, lighting, composition, style, actions, or effects into separate "
+            "Subject labels when they can remain attributes of a principal Subject or the shot timeline."
+        )
+    noun = "label" if count == 1 else "labels"
+    range_text = "<Subject 1>" if count == 1 else f"<Subject 1> through <Subject {count}>"
+    return (
+        f"Create exactly {count} consecutive semantic Subject {noun}, {range_text}, and no other <Subject N> labels. "
+        "This explicit H3 Reference Context setting is authoritative and counts independently tracked semantic content units, "
+        "not attached <Picture N> assets or only human characters. Allocate Subject labels first to independently acting or "
+        "identity-bearing people, creatures, and hero objects required by the brief. Fold ordinary wardrobe, props, environment, "
+        "lighting, palette, composition, style, actions, and effects into the relevant Subject definition or shot timeline unless "
+        "they truly must be tracked independently and the selected count has capacity."
+    )
+
+
+def _normalize_minimax_h3_shot_count(value: Any) -> str:
+    normalized = str(value if value is not None else "auto").strip().lower()
+    if normalized == "auto":
+        return "auto"
+    if normalized.isdigit() and 1 <= int(normalized) <= _MINIMAX_H3_MAX_CUSTOM_SHOT_COUNT:
+        return str(int(normalized))
+    return "auto"
+
+
+def _resolve_minimax_h3_shot_count(selector: Any, custom_shot_count: Any = 12) -> str:
+    selected = str(selector if selector is not None else "auto").strip().lower()
+    if selected == "custom":
+        return _normalize_minimax_h3_shot_count(custom_shot_count)
+    return _normalize_minimax_h3_shot_count(selected)
+
 
 def _minimax_h3_requested_shot_count(user_prompt: str) -> int:
     text = _single_paragraph(_sanitize_prompt_text(user_prompt, "", 8000))
@@ -2374,6 +3346,1326 @@ def _minimax_h3_requested_shot_count(user_prompt: str) -> int:
         return 0
     token = count_match.group(1).lower()
     return _MINIMAX_H3_NUMBER_WORDS.get(token, int(token) if token.isdigit() else 0)
+
+
+def _minimax_h3_effective_shot_count(user_prompt: str, shot_count: Any = "auto") -> int:
+    normalized = _normalize_minimax_h3_shot_count(shot_count)
+    if normalized != "auto":
+        return int(normalized)
+    return _minimax_h3_requested_shot_count(user_prompt)
+
+
+def _minimax_h3_shot_count_instruction(shot_count: Any) -> str:
+    normalized = _normalize_minimax_h3_shot_count(shot_count)
+    if normalized == "auto":
+        return "Use the fewest shots that fully express the request."
+    noun = "shot" if normalized == "1" else "shots"
+    return (
+        f"Use exactly {normalized} consecutively numbered {noun}. This explicit Target Profile shot-count setting is authoritative "
+        "and overrides any conflicting shot-count wording in the user brief."
+    )
+
+
+def _minimax_h3_timestamp_label(seconds: Any) -> str:
+    try:
+        total_milliseconds = max(0, int(round(float(seconds) * 1000.0)))
+    except (TypeError, ValueError, OverflowError):
+        total_milliseconds = 0
+    minutes, remainder = divmod(total_milliseconds, 60_000)
+    whole_seconds, milliseconds = divmod(remainder, 1000)
+    return f"{minutes:02d}:{whole_seconds:02d}.{milliseconds:03d}"
+
+
+def _minimax_h3_timeline_bound_instruction(
+    shot_count: Any,
+    duration_seconds: Any,
+) -> str:
+    try:
+        count = max(0, int(shot_count))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    try:
+        duration = float(duration_seconds)
+    except (TypeError, ValueError, OverflowError):
+        duration = 0.0
+    if not math.isfinite(duration) or duration <= 0:
+        return ""
+
+    end_label = _minimax_h3_timestamp_label(duration)
+    endpoint_rule = (
+        f"The duration endpoint {end_label} is exclusive: it is the end of the video, never a valid shot-start timestamp. "
+    )
+    if count <= 1:
+        return endpoint_rule + "Shot 1 has no timestamp and occupies the available duration."
+
+    cut_symbols = " < ".join(f"t{shot}" for shot in range(2, count + 1))
+    return (
+        f"Before writing, plan exactly {count - 1} later cut-start timestamps for the {count}-shot timeline and enforce "
+        f"0 < {cut_symbols} < {end_label}. {endpoint_rule}"
+        f"Shot {count} must begin early enough to leave meaningful time for its complete action, sound, and any dialogue; do not leave it only a fractional-frame tail."
+    )
+
+
+def _normalize_minimax_h3_dialogue_mode(value: Any) -> str:
+    normalized = str(value if value is not None else "auto").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "none": "off",
+        "no_dialogue": "off",
+        "brief_only": "auto",
+        "generate": "required",
+        "required_generate": "required",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in _MINIMAX_H3_DIALOGUE_MODES else "auto"
+
+
+def _normalize_minimax_h3_dialogue_line_count(value: Any) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 2
+    return max(1, min(_MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT, count))
+
+
+def _minimax_h3_dialogue_guidance_text(value: Any) -> str:
+    return _sanitize_prompt_text(
+        str(value or ""),
+        "",
+        1200,
+        strip_thinking=True,
+        strip_markdown=True,
+    ).strip()
+
+
+def _minimax_h3_dialogue_block_count(prompt_text: Any) -> int:
+    prompt = str(prompt_text or "")
+    return len(re.findall(r"<d>\[[^\]\n]+\]\s*\S.*?</d>", prompt, flags=re.DOTALL))
+
+
+_MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN = re.compile(
+    r"(?:<\s*/?\s*d(?:\s*/)?\s*>|&lt;\s*/?\s*d(?:\s*/)?\s*&gt;)",
+    flags=re.IGNORECASE,
+)
+
+
+def _minimax_h3_timeline_bounds(
+    prompt_text: Any,
+    minimax_h3_mode: Any,
+) -> tuple[int, int] | None:
+    prompt = str(prompt_text or "")
+    field_name = (
+        "detailed_description"
+        if _normalize_minimax_h3_mode(minimax_h3_mode) == "ref2va"
+        else "integrated_multimodal_description"
+    )
+    opening = re.search(rf"(?m)^{re.escape(field_name)}\s*:\s*", prompt)
+    if not opening:
+        return None
+    closing = re.search(r"(?m)^overall_soundscape\s*:", prompt[opening.end() :])
+    if not closing:
+        return None
+    return opening.end(), opening.end() + closing.start()
+
+
+def _repair_minimax_h3_dialogue_transport(
+    prompt_text: Any,
+    minimax_h3_mode: Any,
+) -> tuple[str, list[str]]:
+    """Canonicalize only unambiguous H3 dialogue delimiters in the timeline.
+
+    Spoken text, speakers, shots, timestamps, and every non-dialogue byte remain
+    model-authored. Ambiguous or unbalanced markup is returned unchanged so the
+    validator can fail closed.
+    """
+
+    prompt = str(prompt_text or "")
+    bounds = _minimax_h3_timeline_bounds(prompt, minimax_h3_mode)
+    if bounds is None:
+        return prompt, []
+    timeline_start, timeline_end = bounds
+    timeline = prompt[timeline_start:timeline_end]
+    tokens = list(_MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.finditer(timeline))
+    if not tokens:
+        return prompt, []
+
+    output: list[str] = []
+    repairs: list[str] = []
+    cursor = 0
+    block_open = False
+    for token in tokens:
+        raw_token = token.group(0)
+        lowered = raw_token.casefold()
+        is_entity = lowered.startswith("&lt;")
+        token_inner = (
+            re.sub(r"\A&lt;|&gt;\Z", "", raw_token, flags=re.IGNORECASE)
+            if is_entity
+            else raw_token[1:-1]
+        )
+        compact_inner = re.sub(r"\s+", "", token_inner).casefold()
+        explicitly_closing = compact_inner.startswith("/")
+        self_closing = compact_inner.endswith("/") and not explicitly_closing
+        following = timeline[token.end() :]
+        language_follows = bool(
+            re.match(r"\s*\[[A-Za-z][^\]\n]{0,31}\]\s*\S", following)
+        )
+
+        output.append(timeline[cursor:token.start()])
+        if not block_open:
+            if explicitly_closing or self_closing or not language_follows:
+                return prompt, []
+            output.append("<d>")
+            block_open = True
+            cursor = token.end()
+            whitespace = re.match(r"[ \t\n]+(?=\[[A-Za-z][^\]\n]{0,31}\])", timeline[cursor:])
+            if whitespace:
+                cursor += whitespace.end()
+                repairs.append("removed_dialogue_open_language_whitespace")
+            if raw_token != "<d>":
+                repairs.append("canonicalized_dialogue_open_tag")
+            if is_entity:
+                repairs.append("decoded_dialogue_tag_entity")
+            continue
+
+        if explicitly_closing or self_closing or (not language_follows):
+            output.append("</d>")
+            block_open = False
+            cursor = token.end()
+            if self_closing:
+                repairs.append("canonicalized_dialogue_self_closer")
+            elif not explicitly_closing:
+                repairs.append("canonicalized_repeated_dialogue_open_as_close")
+            elif raw_token != "</d>":
+                repairs.append("canonicalized_dialogue_close_tag")
+            if is_entity:
+                repairs.append("decoded_dialogue_tag_entity")
+            continue
+
+        # A second opener followed by a language label is a genuinely nested or
+        # duplicated utterance boundary. Do not guess which block it belongs to.
+        return prompt, []
+
+    if block_open:
+        return prompt, []
+    output.append(timeline[cursor:])
+    repaired_timeline = "".join(output)
+    repaired = prompt[:timeline_start] + repaired_timeline + prompt[timeline_end:]
+    if repaired == prompt:
+        return prompt, []
+    return repaired, list(dict.fromkeys(repairs))
+
+
+def _minimax_h3_dialogue_diagnostics(
+    prompt_text: Any,
+    minimax_h3_mode: Any,
+) -> dict[str, Any]:
+    prompt = str(prompt_text or "")
+    bounds = _minimax_h3_timeline_bounds(prompt, minimax_h3_mode)
+    timeline = prompt[bounds[0] : bounds[1]] if bounds is not None else ""
+    taglike = _MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.findall(timeline)
+    return {
+        "timeline_found": bounds is not None,
+        "open_count": timeline.count("<d>"),
+        "close_count": timeline.count("</d>"),
+        "valid_block_count": _minimax_h3_dialogue_block_count(timeline),
+        "taglike_count": len(taglike),
+        "escaped_tag_count": len(
+            re.findall(r"&lt;\s*/?\s*d(?:\s*/)?\s*&gt;", timeline, flags=re.IGNORECASE)
+        ),
+    }
+
+
+def _minimax_h3_dialogue_instruction(
+    dialogue_mode: Any,
+    dialogue_line_count: Any = 2,
+    dialogue_guidance: Any = "",
+    minimax_h3_mode: Any = "t2va",
+) -> str:
+    mode = _normalize_minimax_h3_dialogue_mode(dialogue_mode)
+    count = _normalize_minimax_h3_dialogue_line_count(dialogue_line_count)
+    guidance = _minimax_h3_dialogue_guidance_text(dialogue_guidance)
+    ref2va = _normalize_minimax_h3_mode(minimax_h3_mode) == "ref2va"
+    if mode == "required":
+        noun = "utterance" if count == 1 else "utterances"
+        guidance_instruction = (
+            f" Dialogue direction: {guidance} Preserve any quoted wording in that direction verbatim."
+            if guidance
+            else " Author concise dialogue that advances the requested action or character intent."
+        )
+        speaker_pattern = (
+            "A locked medium shot holds on <Subject 1> (S1) as they look up and say with quiet awe: <d>[English] The clouds are moving.</d> Their lips close. "
+            "For Ref2VA, repeat an adjacent '<Subject N> (Sx)' pair in the same shot before every spoken block, even when that Subject was named earlier. "
+            "Keep a stable one-to-one mapping: the same Subject always uses the same S ID and an S ID never belongs to another Subject. "
+            "Never use a bare (Sx) after multiple Subject tags."
+            if ref2va
+            else (
+                "A locked medium shot holds (S1) as they look up and say with quiet awe: "
+                "<d>[English] The clouds are moving.</d> Their lips close."
+            )
+        )
+        return (
+            f"Dialogue is mandatory and explicitly authorized by the Target Profile. Write exactly {count} complete spoken {noun}, "
+            f"each inside an existing camera-defined shot. Follow this complete pattern: {speaker_pattern} "
+            f"The speaker ID stays outside the tags; only [Language] and the spoken words belong inside. Never write <d>[S1], ordinary quoted speech, "
+            f"or delivery directions inside <d>. The final prompt must contain exactly {count} literal <d> openers and {count} literal </d> closers.{guidance_instruction} "
+            "Plan the spoken timeline before camera choreography; dialogue completeness takes priority over decorative camera coverage or a descriptive "
+            "word-count target. Reserve enough uninterrupted time for every line, prefer a locked or gently moving "
+            "dialogue shot when useful, and do not add cuts merely to place dialogue. For an on-screen speaker, describe mouth and jaw motion naturally "
+            "synchronized to the words, then close the lips after the final line. Do not repeat dialogue in overall_soundscape or non_diegetic_music."
+        )
+    if mode == "off":
+        return (
+            "Dialogue is disabled by the Target Profile. Do not include <d> tags, intelligible speech, conversation, narration, voiceover, or singing; "
+            "non-verbal ambience, Foley, and music still follow the selected audio mode."
+        )
+    guidance_instruction = (
+        f" If the brief requests speech, apply this dialogue direction: {guidance}."
+        if guidance
+        else ""
+    )
+    speaker_rule = (
+        "For Ref2VA, preserve exact requested speech with the speaking <Subject N> and its stable (Sx) cue repeated together in the same shot before each "
+        "<d>[Language] spoken words</d> block; never use a bare speaker cue after multiple Subject tags."
+        if ref2va
+        else (
+            "Preserve exact requested speech with a stable (Sx) cue in the same shot before each "
+            "<d>[Language] spoken words</d> block."
+        )
+    )
+    return (
+        f"Dialogue is brief-driven only. {speaker_rule} Do not invent dialogue when the brief does not request it."
+        f"{guidance_instruction}"
+    )
+
+
+_MINIMAX_H3_DIALOGUE_PATCH_SCHEMA = "dg-h3-dialogue-patch/1"
+_MINIMAX_H3_DIALOGUE_DELIVERIES = (
+    "neutral",
+    "quiet awe",
+    "quiet resolve",
+    "calm confidence",
+    "firm resolve",
+    "gentle warmth",
+    "urgent warning",
+    "soft hesitation",
+    "joyful excitement",
+    "somber restraint",
+    "playful confidence",
+    "breathless urgency",
+    "whispered secrecy",
+    "clear determination",
+)
+_MINIMAX_H3_DIALOGUE_LOCAL_REASONS = {
+    "minimax_h3_dialogue_outside_timeline",
+    "minimax_h3_dialogue_tags_invalid",
+    "minimax_h3_dialogue_speaker_invalid",
+    "minimax_h3_dialogue_count_mismatch",
+    "minimax_h3_dialogue_forbidden",
+}
+
+
+def _build_minimax_h3_dialogue_patch_prompt(
+    user_prompt: str,
+    candidate_prompt: str,
+    missing_line_count: int,
+    minimax_h3_mode: str,
+    dialogue_guidance: str,
+    evidence_context: str = "",
+) -> str:
+    missing = max(1, min(_MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT, int(missing_line_count)))
+    mode = _normalize_minimax_h3_mode(minimax_h3_mode)
+    prompt = str(candidate_prompt or "")
+    bounds = _minimax_h3_timeline_bounds(prompt, mode)
+    timeline = prompt[bounds[0] : bounds[1]].strip() if bounds is not None else ""
+    shot_matches = list(re.finditer(r"\[Shot (\d+)\]", timeline))
+    shots = [int(match.group(1)) for match in shot_matches]
+    shot_bodies = {
+        int(match.group(1)): timeline[
+            match.end() : shot_matches[index + 1].start() if index + 1 < len(shot_matches) else len(timeline)
+        ]
+        for index, match in enumerate(shot_matches)
+    }
+    speakers = sorted(
+        {speaker.upper() for speaker in re.findall(r"\((S\d+)\)", timeline, flags=re.IGNORECASE)}
+    )
+    subjects: list[str] = []
+    if mode == "ref2va":
+        sections = _minimax_h3_ref_sections(prompt)
+        if sections is not None:
+            subjects = [
+                tag
+                for tag, _description in _minimax_h3_ref_definition_items(
+                    sections["subject_definitions"]
+                )
+                if tag.startswith("<Subject ")
+            ]
+    guidance = _minimax_h3_dialogue_guidance_text(dialogue_guidance)
+    evidence_rule = (
+        "\nVerified evidence context (do not add visual facts beyond it):\n" + str(evidence_context).strip()
+        if str(evidence_context or "").strip()
+        else ""
+    )
+    subject_rule = (
+        f"subject_tag must be one of {json.dumps(subjects)} and must already appear in the selected shot."
+        if mode == "ref2va"
+        else 'subject_tag must be the empty string "".'
+    )
+    speaker_rule = (
+        f"Reuse an existing speaker_id from the selected subject/shot when present ({speakers}); if an existing Ref2VA subject has no speaker ID yet, "
+        "use the matching ordinal (for example <Subject 1> uses S1 and <Subject 2> uses S2)."
+        if mode == "ref2va"
+        else f"speaker_id must already appear in the selected shot; available IDs are {speakers}."
+    )
+    example_records: list[dict[str, Any]] = []
+    example_deliveries = ("quiet awe", "firm resolve", "calm confidence")
+    for index in range(missing):
+        shot_index = (
+            min(len(shots) - 1, round(index * (len(shots) - 1) / max(1, missing - 1)))
+            if shots
+            else 0
+        )
+        example_shot = shots[shot_index] if shots else 1
+        example_body = shot_bodies.get(example_shot, "")
+        example_subject = next(
+            (subject for subject in subjects if subject in example_body),
+            subjects[0] if mode == "ref2va" and subjects else "",
+        )
+        subject_ordinal = re.search(r"\d+", example_subject)
+        body_speakers = [
+            speaker.upper()
+            for speaker in re.findall(r"\((S\d+)\)", example_body, flags=re.IGNORECASE)
+        ]
+        example_speaker = (
+            f"S{subject_ordinal.group()}"
+            if subject_ordinal is not None
+            else body_speakers[0]
+            if body_speakers
+            else speakers[min(index, len(speakers) - 1)]
+            if speakers
+            else "S1"
+        )
+        example_records.append(
+            {
+                "shot": example_shot,
+                "subject_tag": example_subject,
+                "speaker_id": example_speaker,
+                "language": "English",
+                "delivery": example_deliveries[index % len(example_deliveries)],
+                "text": f"Concise line {index + 1}.",
+            }
+        )
+    example_payload = {
+        "schema": _MINIMAX_H3_DIALOGUE_PATCH_SCHEMA,
+        "dialogue_patch": example_records,
+    }
+    return (
+        "You are a dialogue patch compiler. The storyboard below is immutable. Do not rewrite, summarize, or return it. "
+        f"Author exactly {missing} missing spoken line{'s' if missing != 1 else ''} as one strict JSON object and nothing else. "
+        f"Use only existing shot numbers {shots}. {subject_rule} {speaker_rule} "
+        f"language is a short language name such as English. delivery must be exactly one of {json.dumps(list(_MINIMAX_H3_DIALOGUE_DELIVERIES))}. "
+        "text contains only the exact words spoken, "
+        "with no quotation marks, tags, speaker labels, stage directions, or line breaks. Keep each line concise enough for its existing shot. "
+        "Do not add cuts or change camera, timing, action, references, audio sections, or provenance.\n"
+        f"Dialogue direction: {guidance or 'Author concise speech that advances the requested action or character intent.'}\n"
+        f"Creative brief: {str(user_prompt or '').strip()}\n"
+        "Return exactly this shape with no Markdown or extra keys:\n"
+        f"{_json_dumps(example_payload)}\n"
+        f"IMMUTABLE STORYBOARD:\n{prompt}"
+        f"{evidence_rule}"
+    )
+
+
+def _strict_minimax_h3_dialogue_patch_payload(raw_output: Any) -> dict[str, Any] | None:
+    text = str(raw_output or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return None
+    anchored_thinking = (
+        re.compile(r"\A<think>.*?</think>\s*", flags=re.IGNORECASE | re.DOTALL),
+        re.compile(r"\A<\|thought\|>.*?<\|end_thought\|>\s*", flags=re.IGNORECASE | re.DOTALL),
+    )
+    consumed = True
+    while consumed:
+        consumed = False
+        for pattern in anchored_thinking:
+            match = pattern.match(text)
+            if match:
+                text = text[match.end() :].lstrip()
+                consumed = True
+                break
+    lowered = text.casefold()
+    matching_open = next(
+        (marker for marker in FINAL_JSON_OPEN_MARKERS if lowered.startswith(marker.casefold())),
+        None,
+    )
+    if matching_open is not None:
+        matching_close = next(
+            (marker for marker in FINAL_JSON_CLOSE_MARKERS if lowered.endswith(marker.casefold())),
+            None,
+        )
+        if matching_close is None:
+            return None
+        text = text[len(matching_open) : len(text) - len(matching_close)].strip()
+    if "```" in text or re.search(r"</?think\b|<\|[^>\n]+\|>", text, flags=re.IGNORECASE):
+        return None
+    try:
+        return _strict_prompt_packet_json(text)
+    except _DuplicatePromptPacketKey:
+        return None
+
+
+def _validated_minimax_h3_dialogue_patch_records(
+    raw_output: Any,
+    candidate_prompt: str,
+    minimax_h3_mode: str,
+    expected_count: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    payload = _strict_minimax_h3_dialogue_patch_payload(raw_output)
+    if payload is None:
+        return [], ["dialogue_patch_not_strict_json"]
+    if set(payload) != {"schema", "dialogue_patch"} or payload.get("schema") != _MINIMAX_H3_DIALOGUE_PATCH_SCHEMA:
+        return [], ["dialogue_patch_schema_invalid"]
+    records = payload.get("dialogue_patch")
+    if not isinstance(records, list) or len(records) != int(expected_count):
+        return [], ["dialogue_patch_count_invalid"]
+
+    prompt = str(candidate_prompt or "")
+    mode = _normalize_minimax_h3_mode(minimax_h3_mode)
+    bounds = _minimax_h3_timeline_bounds(prompt, mode)
+    if bounds is None:
+        return [], ["dialogue_patch_timeline_missing"]
+    timeline = prompt[bounds[0] : bounds[1]]
+    shot_matches = list(re.finditer(r"\[Shot (\d+)\]", timeline))
+    shot_bodies = {
+        int(match.group(1)): timeline[
+            match.end() : shot_matches[index + 1].start() if index + 1 < len(shot_matches) else len(timeline)
+        ]
+        for index, match in enumerate(shot_matches)
+    }
+    subject_tags: set[str] = set()
+    subject_speakers: dict[str, str] = {}
+    speaker_subjects: dict[str, str] = {}
+    if mode == "ref2va":
+        sections = _minimax_h3_ref_sections(prompt)
+        if sections is None:
+            return [], ["dialogue_patch_reference_sections_invalid"]
+        subject_tags = {
+            tag
+            for tag, _description in _minimax_h3_ref_definition_items(
+                sections["subject_definitions"]
+            )
+            if tag.startswith("<Subject ")
+        }
+        for tag, speaker in re.findall(
+            r"(<Subject \d+>)\s*\((S\d+)\)",
+            timeline,
+            flags=re.IGNORECASE,
+        ):
+            tag = re.sub(
+                r"(?i)<subject\s+(\d+)>",
+                lambda match: f"<Subject {int(match.group(1))}>",
+                tag,
+            )
+            speaker = speaker.upper()
+            if tag in subject_speakers and subject_speakers[tag] != speaker:
+                return [], ["dialogue_patch_existing_speaker_mapping_ambiguous"]
+            if speaker in speaker_subjects and speaker_subjects[speaker] != tag:
+                return [], ["dialogue_patch_existing_speaker_mapping_ambiguous"]
+            subject_speakers[tag] = speaker
+            speaker_subjects[speaker] = tag
+
+    safe_text_pattern = re.compile(
+        r"(?:\[Shot\b|subject_definitions\s*:|summary\s*:|retention_analysis\s*:|"
+        r"detailed_description\s*:|integrated_multimodal_description\s*:|overall_soundscape\s*:|"
+        r"non_diegetic_music\s*:|GROUNDING_EVIDENCE_REPORT_ID|USED_GROUNDING_FACT_IDS|<\||\|>)",
+        flags=re.IGNORECASE,
+    )
+    validated: list[dict[str, Any]] = []
+    seen: set[tuple[int, str, str]] = set()
+    for record in records:
+        expected_keys = {"shot", "subject_tag", "speaker_id", "language", "delivery", "text"}
+        if not isinstance(record, dict) or set(record) != expected_keys:
+            return [], ["dialogue_patch_record_shape_invalid"]
+        shot = record.get("shot")
+        if isinstance(shot, bool) or not isinstance(shot, int) or shot not in shot_bodies:
+            return [], ["dialogue_patch_shot_invalid"]
+        subject_tag = record.get("subject_tag")
+        speaker_id = record.get("speaker_id")
+        language = record.get("language")
+        delivery = record.get("delivery")
+        spoken_text = record.get("text")
+        if not all(isinstance(value, str) for value in (subject_tag, speaker_id, language, delivery, spoken_text)):
+            return [], ["dialogue_patch_record_type_invalid"]
+        if not re.fullmatch(r"S[1-9]\d*", speaker_id, flags=re.IGNORECASE):
+            return [], ["dialogue_patch_speaker_invalid"]
+        speaker_id = speaker_id.upper()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z -]{0,31}", language):
+            return [], ["dialogue_patch_language_invalid"]
+        normalized_delivery = delivery.strip().casefold()
+        if normalized_delivery not in _MINIMAX_H3_DIALOGUE_DELIVERIES:
+            return [], ["dialogue_patch_delivery_invalid"]
+        if (
+            not spoken_text.strip()
+            or spoken_text != spoken_text.strip()
+            or not any(character.isalnum() for character in spoken_text)
+            or len(spoken_text) > 200
+            or len(re.findall(r"\b[\w'’\-]+\b", spoken_text)) > 30
+            or any(character in spoken_text for character in "<>[]\r\n")
+            or any(unicodedata.category(character).startswith("C") for character in spoken_text)
+            or safe_text_pattern.search(spoken_text)
+        ):
+            return [], ["dialogue_patch_text_invalid"]
+        body = shot_bodies[shot]
+        if mode == "ref2va":
+            if subject_tag not in subject_tags or subject_tag not in body:
+                return [], ["dialogue_patch_subject_invalid"]
+            subject_ordinal_match = re.fullmatch(r"<Subject ([1-9]\d*)>", subject_tag)
+            expected_unmapped_speaker = (
+                f"S{subject_ordinal_match.group(1)}"
+                if subject_ordinal_match is not None
+                else ""
+            )
+            if subject_tag in subject_speakers and subject_speakers[subject_tag] != speaker_id:
+                return [], ["dialogue_patch_speaker_subject_mismatch"]
+            if subject_tag not in subject_speakers and speaker_id != expected_unmapped_speaker:
+                return [], ["dialogue_patch_speaker_subject_mismatch"]
+            if speaker_id in speaker_subjects and speaker_subjects[speaker_id] != subject_tag:
+                return [], ["dialogue_patch_speaker_subject_mismatch"]
+            body_speakers = {
+                speaker.upper()
+                for speaker in re.findall(r"\((S\d+)\)", body, flags=re.IGNORECASE)
+            }
+            if body_speakers and speaker_id not in body_speakers:
+                return [], ["dialogue_patch_speaker_invalid"]
+        elif subject_tag != "" or not re.search(
+            rf"\({re.escape(speaker_id)}\)",
+            body,
+            flags=re.IGNORECASE,
+        ):
+            return [], ["dialogue_patch_speaker_invalid"]
+        identity = (shot, speaker_id, spoken_text.casefold())
+        if identity in seen:
+            return [], ["dialogue_patch_duplicate_record"]
+        seen.add(identity)
+        validated.append(
+            {
+                "shot": shot,
+                "subject_tag": subject_tag,
+                "speaker_id": speaker_id,
+                "language": language,
+                "delivery": normalized_delivery,
+                "text": spoken_text,
+            }
+        )
+    return validated, []
+
+
+def _apply_minimax_h3_dialogue_patch_records(
+    candidate_prompt: str,
+    minimax_h3_mode: str,
+    records: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]], list[str]]:
+    prompt = str(candidate_prompt or "")
+    mode = _normalize_minimax_h3_mode(minimax_h3_mode)
+    bounds = _minimax_h3_timeline_bounds(prompt, mode)
+    if bounds is None:
+        return prompt, [], ["dialogue_patch_timeline_missing"]
+    timeline_start, timeline_end = bounds
+    timeline = prompt[timeline_start:timeline_end]
+    shot_matches = list(re.finditer(r"\[Shot (\d+)\]", timeline))
+    shot_ranges = {
+        int(match.group(1)): (
+            match.end(),
+            shot_matches[index + 1].start() if index + 1 < len(shot_matches) else len(timeline),
+        )
+        for index, match in enumerate(shot_matches)
+    }
+    by_shot: dict[int, list[dict[str, Any]]] = {}
+    for record in records:
+        by_shot.setdefault(int(record["shot"]), []).append(record)
+    insertions: list[tuple[int, str, int]] = []
+    operation_report: list[dict[str, Any]] = []
+    for shot, shot_records in by_shot.items():
+        if shot not in shot_ranges:
+            return prompt, [], ["dialogue_patch_shot_invalid"]
+        body_start, body_end = shot_ranges[shot]
+        body = timeline[body_start:body_end]
+        final_hold = re.search(r"\bThe final frame holds on\b", body, flags=re.IGNORECASE)
+        local_position = final_hold.start() if final_hold else len(body.rstrip())
+        absolute_position = timeline_start + body_start + local_position
+        sentences: list[str] = []
+        for record in shot_records:
+            speaker_prefix = (
+                f"{record['subject_tag']} ({record['speaker_id']})"
+                if mode == "ref2va"
+                else f"({record['speaker_id']})"
+            )
+            sentence = (
+                f"{speaker_prefix} speaks on-screen with {record['delivery']}, mouth and jaw synchronized to the words: "
+                f"<d>[{record['language']}] {record['text']}</d> Their lips close after the line."
+            )
+            sentences.append(sentence)
+            operation_report.append(
+                {
+                    "shot": shot,
+                    "speaker_id": record["speaker_id"],
+                    "language": record["language"],
+                    "text_sha256": hashlib.sha256(record["text"].encode("utf-8")).hexdigest(),
+                }
+            )
+        insertion = " ".join(sentences)
+        prefix = "" if absolute_position > 0 and prompt[absolute_position - 1].isspace() else " "
+        suffix = "" if absolute_position < len(prompt) and prompt[absolute_position].isspace() else " "
+        insertions.append((absolute_position, f"{prefix}{insertion}{suffix}", shot))
+
+    patched = prompt
+    applied: list[tuple[int, str]] = []
+    for position, insertion, _shot in sorted(insertions, key=lambda item: item[0], reverse=True):
+        patched = patched[:position] + insertion + patched[position:]
+        applied.append((position, insertion))
+    reconstructed = patched
+    for position, insertion in sorted(applied, key=lambda item: item[0]):
+        if reconstructed[position : position + len(insertion)] != insertion:
+            return prompt, [], ["dialogue_patch_immutability_check_failed"]
+        reconstructed = reconstructed[:position] + reconstructed[position + len(insertion) :]
+    if reconstructed != prompt:
+        return prompt, [], ["dialogue_patch_immutability_check_failed"]
+    return patched, operation_report, []
+
+
+_MINIMAX_H3_REF2VA_CONTRACT_PATCH_SCHEMA = "dg-h3-ref2va-contract-patch/1"
+_MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS = {
+    "minimax_h3_ref_subject_definition_invalid",
+    "minimax_h3_dialogue_speaker_invalid",
+}
+
+
+def _minimax_h3_ref2va_subject_definition_bounds(
+    prompt_text: Any,
+) -> tuple[int, int] | None:
+    match = re.match(
+        r"(?ms)\Asubject_definitions\s*:\s*\n(?P<body>.*?)\n\nsummary\s*:",
+        str(prompt_text or ""),
+    )
+    if match is None:
+        return None
+    return match.start("body"), match.end("body")
+
+
+def _minimax_h3_ref2va_subject_tags(prompt_text: Any) -> list[str]:
+    ordinals = {
+        int(ordinal)
+        for ordinal in re.findall(
+            r"<\s*Subject\s+([1-9]\d*)\s*>",
+            str(prompt_text or ""),
+            flags=re.IGNORECASE,
+        )
+    }
+    return [f"<Subject {ordinal}>" for ordinal in sorted(ordinals)]
+
+
+def _minimax_h3_ref2va_dialogue_anchors(prompt_text: Any) -> list[dict[str, Any]]:
+    prompt = str(prompt_text or "")
+    bounds = _minimax_h3_timeline_bounds(prompt, "ref2va")
+    if bounds is None:
+        return []
+    timeline_start, timeline_end = bounds
+    timeline = prompt[timeline_start:timeline_end]
+    shots = list(re.finditer(r"\[Shot ([1-9]\d*)\]", timeline))
+    dialogue_pattern = re.compile(
+        r"<d>\[[^\]\n]+\]\s*\S(?:(?!</?d>|\[Shot \d+\]).)*?</d>",
+        flags=re.DOTALL,
+    )
+    anchors: list[dict[str, Any]] = []
+    for ordinal, dialogue in enumerate(dialogue_pattern.finditer(timeline), start=1):
+        shot_index = max(
+            (index for index, shot in enumerate(shots) if shot.start() < dialogue.start()),
+            default=-1,
+        )
+        if shot_index < 0:
+            continue
+        shot = shots[shot_index]
+        shot_start = shot.end()
+        shot_end = shots[shot_index + 1].start() if shot_index + 1 < len(shots) else len(timeline)
+        preceding = timeline[shot_start:dialogue.start()]
+        subject_tags = [
+            f"<Subject {int(value)}>"
+            for value in re.findall(
+                r"<\s*Subject\s+([1-9]\d*)\s*>",
+                preceding,
+                flags=re.IGNORECASE,
+            )
+        ]
+        subject_tags = list(dict.fromkeys(subject_tags))
+        speaker_pairs = [
+            (f"<Subject {int(subject_ordinal)}>", speaker.upper())
+            for subject_ordinal, speaker in re.findall(
+                r"<\s*Subject\s+([1-9]\d*)\s*>\s*\((S[1-9]\d*)\)",
+                preceding,
+                flags=re.IGNORECASE,
+            )
+        ]
+        recognized_speaker = re.search(
+            r"\((?P<speaker_ids>S[1-9]\d*(?:\s*,\s*S[1-9]\d*)*)\)[^<]{0,500}$",
+            preceding[-500:],
+            flags=re.IGNORECASE,
+        )
+        recognized_speaker_ids = (
+            [
+                speaker_id.upper()
+                for speaker_id in re.findall(
+                    r"S[1-9]\d*",
+                    recognized_speaker.group("speaker_ids"),
+                    flags=re.IGNORECASE,
+                )
+            ]
+            if recognized_speaker is not None
+            else []
+        )
+        exact_block = dialogue.group(0)
+        anchors.append(
+            {
+                "ordinal": ordinal,
+                "shot": int(shot.group(1)),
+                "dialogue_sha256": hashlib.sha256(exact_block.encode("utf-8")).hexdigest(),
+                "dialogue_text": exact_block,
+                "start": timeline_start + dialogue.start(),
+                "end": timeline_start + dialogue.end(),
+                "shot_end": timeline_start + shot_end,
+                "candidate_subject_tags": subject_tags,
+                "speaker_pairs": speaker_pairs,
+                "recognized_speaker_ids": recognized_speaker_ids,
+                "speaker_missing": recognized_speaker is None,
+            }
+        )
+    return anchors
+
+
+def _minimax_h3_ref2va_global_speaker_mappings(
+    prompt_text: Any,
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    sections = _minimax_h3_ref_sections(str(prompt_text or ""))
+    detailed = sections["detailed_description"] if sections is not None else ""
+    subject_speakers: dict[str, str] = {}
+    speaker_subjects: dict[str, str] = {}
+    reasons: list[str] = []
+
+    def register_mapping(subject_tag: str, speaker_id: str) -> None:
+        speaker_id = speaker_id.upper()
+        if (
+            subject_tag in subject_speakers
+            and subject_speakers[subject_tag] != speaker_id
+        ) or (
+            speaker_id in speaker_subjects
+            and speaker_subjects[speaker_id] != subject_tag
+        ):
+            reasons.append(
+                "ref2va_contract_patch_existing_speaker_mapping_ambiguous"
+            )
+            return
+        subject_speakers[subject_tag] = speaker_id
+        speaker_subjects[speaker_id] = subject_tag
+
+    for subject_ordinal, speaker_id in re.findall(
+        r"<\s*Subject\s+([1-9]\d*)\s*>\s*\((S[1-9]\d*)\)",
+        detailed,
+        flags=re.IGNORECASE,
+    ):
+        subject_tag = f"<Subject {int(subject_ordinal)}>"
+        register_mapping(subject_tag, speaker_id)
+        if reasons:
+            break
+    if not reasons:
+        for anchor in _minimax_h3_ref2va_dialogue_anchors(prompt_text):
+            if anchor["speaker_missing"]:
+                continue
+            subject_tags = list(dict.fromkeys(anchor["candidate_subject_tags"]))
+            speaker_ids = list(dict.fromkeys(anchor["recognized_speaker_ids"]))
+            if not subject_tags or not speaker_ids:
+                reasons.append(
+                    "ref2va_contract_patch_existing_speaker_mapping_ambiguous"
+                )
+                break
+            for speaker_id in speaker_ids:
+                bound_subject = speaker_subjects.get(speaker_id)
+                if bound_subject is not None:
+                    if bound_subject not in subject_tags:
+                        reasons.append(
+                            "ref2va_contract_patch_existing_speaker_mapping_ambiguous"
+                        )
+                        break
+                    continue
+                if len(speaker_ids) != 1 or len(subject_tags) != 1:
+                    reasons.append(
+                        "ref2va_contract_patch_existing_speaker_mapping_ambiguous"
+                    )
+                    break
+                register_mapping(subject_tags[0], speaker_id)
+                if reasons:
+                    break
+            if reasons:
+                break
+    return subject_speakers, speaker_subjects, list(dict.fromkeys(reasons))
+
+
+def _minimax_h3_ref2va_grounding_facts(
+    verified_ledger: Any,
+) -> dict[str, dict[str, Any]]:
+    ledger = verified_ledger if isinstance(verified_ledger, dict) else {}
+    facts: dict[str, dict[str, Any]] = {}
+    for item in ledger.get("observed_facts", []):
+        if not isinstance(item, dict) or str(item.get("confidence", "")).casefold() not in {
+            "high",
+            "medium",
+        }:
+            continue
+        fact_id = str(item.get("fact_id", "")).strip()
+        claim = str(item.get("claim", "")).strip()
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", fact_id)
+            or not claim
+            or "\n" in claim
+            or "\r" in claim
+            or any(unicodedata.category(character).startswith("C") for character in claim)
+            or re.search(
+                r"<\s*(?:Subject|Picture|Video|Audio)\s+\d+\s*>|"
+                r"(?:subject_definitions|summary|retention_analysis|detailed_description|"
+                r"overall_soundscape|non_diegetic_music)\s*:|"
+                r"\[\s*Shot\b|</?\s*d\s*>|&lt;/?\s*d\s*&gt;|"
+                r"\(\s*S[1-9]\d*(?:\s*,\s*S[1-9]\d*)*\s*\)|"
+                r"\b(?:GROUNDING_EVIDENCE_REPORT_ID|USED_GROUNDING_FACT_IDS)\s*:|"
+                r"<\s*/?\s*think\b|<\|[^\n>]{0,64}\|>",
+                claim,
+                flags=re.IGNORECASE,
+            )
+        ):
+            continue
+        asset_ids = {
+            str(evidence.get("asset_id", "")).strip().casefold()
+            for evidence in item.get("evidence", [])
+            if isinstance(evidence, dict) and str(evidence.get("asset_id", "")).strip()
+        }
+        if asset_ids:
+            facts[fact_id] = {"claim": claim, "asset_ids": asset_ids}
+    return facts
+
+
+def _minimax_h3_reference_tag_asset_ids(tag: str) -> set[str]:
+    match = re.fullmatch(r"<(Picture|Video|Audio) ([1-9]\d*)>", str(tag or ""))
+    if match is None:
+        return set()
+    kind, ordinal = match.groups()
+    normalized = kind.casefold()
+    if normalized == "picture":
+        return {f"picture:{ordinal}", f"image:{ordinal}"}
+    return {f"{normalized}:{ordinal}"}
+
+
+def _minimax_h3_ref2va_contract_patch_feasibility_reasons(
+    candidate_prompt: str,
+    failure_reasons: list[str],
+    reference_manifest: str,
+    verified_ledger: dict[str, Any],
+) -> list[str]:
+    failure_set = set(failure_reasons)
+    if not failure_set or not failure_set.issubset(
+        _MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS
+    ):
+        return ["ref2va_contract_patch_trigger_invalid"]
+    subject_tags = _minimax_h3_ref2va_subject_tags(candidate_prompt)
+    if not subject_tags or [int(re.search(r"\d+", tag).group()) for tag in subject_tags] != list(
+        range(1, len(subject_tags) + 1)
+    ):
+        return ["ref2va_contract_patch_subject_set_invalid"]
+
+    reasons: list[str] = []
+    if "minimax_h3_ref_subject_definition_invalid" in failure_set:
+        if _minimax_h3_ref2va_subject_definition_bounds(candidate_prompt) is None:
+            reasons.append("ref2va_contract_patch_definition_bounds_invalid")
+        declared_sources = set(_minimax_h3_reference_tags(reference_manifest))
+        facts = _minimax_h3_ref2va_grounding_facts(verified_ledger)
+        if not declared_sources or any(tag.startswith("<Audio ") for tag in declared_sources):
+            reasons.append("ref2va_contract_patch_source_scope_unsupported")
+        elif not facts or any(
+            not any(
+                _minimax_h3_reference_tag_asset_ids(source_tag) & fact["asset_ids"]
+                for fact in facts.values()
+            )
+            for source_tag in declared_sources
+        ):
+            reasons.append("ref2va_contract_patch_grounding_scope_unavailable")
+
+    if "minimax_h3_dialogue_speaker_invalid" in failure_set:
+        anchors = _minimax_h3_ref2va_dialogue_anchors(candidate_prompt)
+        missing = [anchor for anchor in anchors if anchor["speaker_missing"]]
+        identities = {
+            (anchor["shot"], anchor["dialogue_sha256"])
+            for anchor in missing
+        }
+        if (
+            not missing
+            or len(identities) != len(missing)
+            or any(len(anchor["candidate_subject_tags"]) != 1 for anchor in missing)
+        ):
+            reasons.append("ref2va_contract_patch_dialogue_anchor_ambiguous")
+        (
+            subject_speakers,
+            speaker_subjects,
+            mapping_reasons,
+        ) = _minimax_h3_ref2va_global_speaker_mappings(candidate_prompt)
+        reasons.extend(mapping_reasons)
+        for anchor in missing:
+            if len(anchor["candidate_subject_tags"]) != 1:
+                continue
+            subject_tag = anchor["candidate_subject_tags"][0]
+            subject_ordinal = int(re.search(r"\d+", subject_tag).group())
+            speaker_id = subject_speakers.get(subject_tag, f"S{subject_ordinal}")
+            if (
+                speaker_id in speaker_subjects
+                and speaker_subjects[speaker_id] != subject_tag
+            ):
+                reasons.append("ref2va_contract_patch_speaker_mapping_conflict")
+                continue
+            subject_speakers[subject_tag] = speaker_id
+            speaker_subjects[speaker_id] = subject_tag
+    return list(dict.fromkeys(reasons))
+
+
+def _build_minimax_h3_ref2va_contract_patch_prompt(
+    user_prompt: str,
+    candidate_prompt: str,
+    reference_manifest: str,
+    evidence_report_id: str,
+    verified_ledger: dict[str, Any],
+    failure_reasons: list[str],
+) -> str:
+    failure_set = set(failure_reasons)
+    definition_patch_required = (
+        "minimax_h3_ref_subject_definition_invalid" in failure_set
+    )
+    speaker_patch_required = "minimax_h3_dialogue_speaker_invalid" in failure_set
+    subjects = _minimax_h3_ref2va_subject_tags(candidate_prompt)
+    declared_sources = _minimax_h3_reference_tags(reference_manifest)
+    facts = _minimax_h3_ref2va_grounding_facts(verified_ledger)
+    missing_anchors = [
+        {
+            "shot": anchor["shot"],
+            "dialogue_sha256": anchor["dialogue_sha256"],
+            "dialogue_text": anchor["dialogue_text"],
+            "candidate_subject_tags": anchor["candidate_subject_tags"],
+        }
+        for anchor in _minimax_h3_ref2va_dialogue_anchors(candidate_prompt)
+        if anchor["speaker_missing"]
+    ]
+    example_fact_ids = list(facts)[:1]
+    example_sources = declared_sources[:1]
+    example_subjects = [
+        {
+            "subject_tag": subject,
+            "source_tags": example_sources,
+            "grounding_fact_ids": example_fact_ids,
+        }
+        for subject in subjects
+    ] if definition_patch_required else []
+    example_speakers = [
+        {
+            "shot": anchor["shot"],
+            "dialogue_sha256": anchor["dialogue_sha256"],
+            "subject_tag": (
+                anchor["candidate_subject_tags"][-1]
+                if anchor["candidate_subject_tags"]
+                else subjects[0]
+                if subjects
+                else "<Subject 1>"
+            ),
+        }
+        for anchor in missing_anchors
+    ] if speaker_patch_required else []
+    example = {
+        "schema": _MINIMAX_H3_REF2VA_CONTRACT_PATCH_SCHEMA,
+        "evidence_report_id": evidence_report_id,
+        "subject_definitions": example_subjects,
+        "dialogue_speakers": example_speakers,
+    }
+    return (
+        "You are a surgical MiniMax H3 Ref2VA contract patch compiler. The storyboard is immutable. Return one strict JSON object and nothing else. "
+        "Do not rewrite any shot, timestamp, camera/action text, dialogue words or tags, soundscape, music, or provenance. "
+        "Only when minimax_h3_ref_subject_definition_invalid is listed, provide one definition-selection record for every used Subject tag using verified fact IDs and declared source tags; the host copies the exact verified claims. Otherwise subject_definitions must be an empty array and the host preserves that section byte-for-byte. "
+        "Only when minimax_h3_dialogue_speaker_invalid is listed, provide one record for every listed dialogue block missing a speaker cue. The selected Subject must be the sole Subject tag before that block in the same shot; the host derives the stable speaker ID and inserts only its canonical (Sx) cue. Otherwise dialogue_speakers must be an empty array. "
+        "Never invent, omit, or renumber a Subject, asset, fact, shot, or dialogue block. Use every root and record key exactly once and add no extra keys.\n"
+        f"Failures to repair: {_json_dumps(failure_reasons)}\n"
+        f"Creative brief: {str(user_prompt or '').strip()}\n"
+        f"Reference manifest: {reference_manifest}\n"
+        f"Evidence report ID: {evidence_report_id}\n"
+        f"Verified facts: {_json_dumps(verified_ledger)}\n"
+        f"Used Subject tags: {_json_dumps(subjects)}\n"
+        f"Dialogue blocks missing cues: {_json_dumps(missing_anchors)}\n"
+        "Return exactly this shape, replacing only the example selections:\n"
+        f"{_json_dumps(example)}\n"
+        f"IMMUTABLE CANDIDATE:\n{candidate_prompt}"
+    )
+
+
+def _validated_minimax_h3_ref2va_contract_patch(
+    raw_output: Any,
+    candidate_prompt: str,
+    reference_manifest: str,
+    evidence_report_id: str,
+    verified_ledger: dict[str, Any],
+    failure_reasons: list[str],
+) -> tuple[dict[str, Any], list[str]]:
+    payload = _strict_minimax_h3_dialogue_patch_payload(raw_output)
+    if payload is None:
+        return {}, ["ref2va_contract_patch_not_strict_json"]
+    if set(payload) != {
+        "schema",
+        "evidence_report_id",
+        "subject_definitions",
+        "dialogue_speakers",
+    } or payload.get("schema") != _MINIMAX_H3_REF2VA_CONTRACT_PATCH_SCHEMA:
+        return {}, ["ref2va_contract_patch_schema_invalid"]
+    if payload.get("evidence_report_id") != evidence_report_id:
+        return {}, ["ref2va_contract_patch_evidence_report_mismatch"]
+
+    failure_set = set(failure_reasons)
+    definition_patch_required = (
+        "minimax_h3_ref_subject_definition_invalid" in failure_set
+    )
+    speaker_patch_required = "minimax_h3_dialogue_speaker_invalid" in failure_set
+    if not (definition_patch_required or speaker_patch_required):
+        return {}, ["ref2va_contract_patch_trigger_invalid"]
+
+    subject_tags = _minimax_h3_ref2va_subject_tags(candidate_prompt)
+    if not subject_tags or [int(re.search(r"\d+", tag).group()) for tag in subject_tags] != list(
+        range(1, len(subject_tags) + 1)
+    ):
+        return {}, ["ref2va_contract_patch_subject_set_invalid"]
+    declared_sources = set(_minimax_h3_reference_tags(reference_manifest))
+    if definition_patch_required and (
+        not declared_sources or any(tag.startswith("<Audio ") for tag in declared_sources)
+    ):
+        return {}, ["ref2va_contract_patch_source_scope_unsupported"]
+    facts = _minimax_h3_ref2va_grounding_facts(verified_ledger)
+    definitions = payload.get("subject_definitions")
+    if not isinstance(definitions, list) or (
+        definition_patch_required and len(definitions) != len(subject_tags)
+    ) or (not definition_patch_required and definitions):
+        return {}, ["ref2va_contract_patch_definition_count_invalid"]
+    rendered_definitions: list[str] = []
+    validated_definitions: list[dict[str, Any]] = []
+    seen_subjects: set[str] = set()
+    covered_sources: set[str] = set()
+    for record in definitions:
+        if not isinstance(record, dict) or set(record) != {
+            "subject_tag",
+            "source_tags",
+            "grounding_fact_ids",
+        }:
+            return {}, ["ref2va_contract_patch_definition_shape_invalid"]
+        subject_tag = record.get("subject_tag")
+        source_tags = record.get("source_tags")
+        fact_ids = record.get("grounding_fact_ids")
+        if subject_tag not in subject_tags or subject_tag in seen_subjects:
+            return {}, ["ref2va_contract_patch_subject_invalid"]
+        if (
+            not isinstance(source_tags, list)
+            or not source_tags
+            or any(not isinstance(tag, str) for tag in source_tags)
+            or len(source_tags) != len(set(source_tags))
+            or not set(source_tags).issubset(declared_sources)
+        ):
+            return {}, ["ref2va_contract_patch_source_invalid"]
+        if (
+            not isinstance(fact_ids, list)
+            or not fact_ids
+            or any(not isinstance(fact_id, str) for fact_id in fact_ids)
+            or len(fact_ids) != len(set(fact_ids))
+            or any(fact_id not in facts for fact_id in fact_ids)
+        ):
+            return {}, ["ref2va_contract_patch_fact_invalid"]
+        selected_asset_ids = set().union(*(facts[fact_id]["asset_ids"] for fact_id in fact_ids))
+        record_asset_ids = set().union(
+            *(_minimax_h3_reference_tag_asset_ids(source_tag) for source_tag in source_tags)
+        )
+        if any(
+            not (_minimax_h3_reference_tag_asset_ids(source_tag) & selected_asset_ids)
+            for source_tag in source_tags
+        ) or any(
+            not (facts[fact_id]["asset_ids"] & record_asset_ids)
+            for fact_id in fact_ids
+        ):
+            return {}, ["ref2va_contract_patch_fact_source_mismatch"]
+        claims = [facts[fact_id]["claim"] for fact_id in fact_ids]
+        description = " ".join(dict.fromkeys(claims)).strip()
+        if len(re.findall(r"[A-Za-z0-9]{2,}", description)) < 4:
+            return {}, ["ref2va_contract_patch_definition_claim_short"]
+        source_text = ", ".join(source_tags)
+        rendered_definitions.append(
+            f"{subject_tag}: {description} Reference source: {source_text}."
+        )
+        validated_definitions.append(
+            {
+                "subject_tag": subject_tag,
+                "source_tags": list(source_tags),
+                "grounding_fact_ids": list(fact_ids),
+            }
+        )
+        seen_subjects.add(subject_tag)
+        covered_sources.update(source_tags)
+    if definition_patch_required and (
+        seen_subjects != set(subject_tags) or covered_sources != declared_sources
+    ):
+        return {}, ["ref2va_contract_patch_coverage_invalid"]
+
+    anchors = _minimax_h3_ref2va_dialogue_anchors(candidate_prompt)
+    missing = [anchor for anchor in anchors if anchor["speaker_missing"]]
+    speaker_records = payload.get("dialogue_speakers")
+    if not isinstance(speaker_records, list) or (
+        speaker_patch_required and len(speaker_records) != len(missing)
+    ) or (not speaker_patch_required and speaker_records):
+        return {}, ["ref2va_contract_patch_speaker_count_invalid"]
+    anchor_index = {
+        (anchor["shot"], anchor["dialogue_sha256"]): anchor
+        for anchor in missing
+    }
+    if len(anchor_index) != len(missing):
+        return {}, ["ref2va_contract_patch_dialogue_anchor_ambiguous"]
+    validated_speakers: list[dict[str, Any]] = []
+    seen_anchors: set[tuple[int, str]] = set()
+    (
+        existing_subject_speakers,
+        existing_speaker_subjects,
+        mapping_reasons,
+    ) = _minimax_h3_ref2va_global_speaker_mappings(candidate_prompt)
+    if mapping_reasons:
+        return {}, list(mapping_reasons)
+    for record in speaker_records:
+        if not isinstance(record, dict) or set(record) != {
+            "shot",
+            "dialogue_sha256",
+            "subject_tag",
+        }:
+            return {}, ["ref2va_contract_patch_speaker_shape_invalid"]
+        shot = record.get("shot")
+        dialogue_sha256 = record.get("dialogue_sha256")
+        subject_tag = record.get("subject_tag")
+        identity = (shot, dialogue_sha256)
+        anchor = anchor_index.get(identity)
+        if (
+            isinstance(shot, bool)
+            or not isinstance(shot, int)
+            or not isinstance(dialogue_sha256, str)
+            or subject_tag not in subject_tags
+            or anchor is None
+            or identity in seen_anchors
+            or subject_tag not in anchor["candidate_subject_tags"]
+            or len(anchor["candidate_subject_tags"]) != 1
+        ):
+            return {}, ["ref2va_contract_patch_speaker_anchor_invalid"]
+        subject_ordinal = int(re.search(r"\d+", subject_tag).group())
+        speaker_id = existing_subject_speakers.get(subject_tag, f"S{subject_ordinal}")
+        if speaker_id in existing_speaker_subjects and existing_speaker_subjects[speaker_id] != subject_tag:
+            return {}, ["ref2va_contract_patch_speaker_mapping_conflict"]
+        existing_subject_speakers[subject_tag] = speaker_id
+        existing_speaker_subjects[speaker_id] = subject_tag
+        validated_speakers.append(
+            {
+                "shot": shot,
+                "dialogue_sha256": dialogue_sha256,
+                "subject_tag": subject_tag,
+                "speaker_id": speaker_id,
+            }
+        )
+        seen_anchors.add(identity)
+    if seen_anchors != set(anchor_index):
+        return {}, ["ref2va_contract_patch_speaker_coverage_invalid"]
+    return {
+        "subject_definitions": "\n".join(rendered_definitions),
+        "replace_subject_definitions": definition_patch_required,
+        "definition_records": validated_definitions,
+        "dialogue_speakers": validated_speakers,
+        "grounding_fact_ids": sorted(
+            {
+                fact_id
+                for record in validated_definitions
+                for fact_id in record["grounding_fact_ids"]
+            }
+        ),
+    }, []
+
+
+def _apply_minimax_h3_ref2va_contract_patch(
+    candidate_prompt: str,
+    patch_plan: dict[str, Any],
+) -> tuple[str, list[dict[str, Any]], list[str]]:
+    prompt = str(candidate_prompt or "")
+    replace_definitions = bool(patch_plan.get("replace_subject_definitions"))
+    original_bounds = (
+        _minimax_h3_ref2va_subject_definition_bounds(prompt)
+        if replace_definitions
+        else None
+    )
+    replacement = str(patch_plan.get("subject_definitions", "") or "")
+    if replace_definitions and (original_bounds is None or not replacement):
+        return prompt, [], ["ref2va_contract_patch_definition_bounds_invalid"]
+    if replace_definitions:
+        original_start, original_end = original_bounds
+        definition_patched = prompt[:original_start] + replacement + prompt[original_end:]
+    else:
+        original_start = original_end = -1
+        definition_patched = prompt
+    anchors = {
+        (anchor["shot"], anchor["dialogue_sha256"]): anchor
+        for anchor in _minimax_h3_ref2va_dialogue_anchors(definition_patched)
+    }
+    insertions: list[tuple[int, str, dict[str, Any]]] = []
+    operations: list[dict[str, Any]] = []
+    if replace_definitions:
+        operations.append({
+            "operation": "replace_subject_definitions",
+            "definition_count": len(patch_plan.get("definition_records", [])),
+            "before_sha256": hashlib.sha256(
+                prompt[original_start:original_end].encode("utf-8")
+            ).hexdigest(),
+            "after_sha256": hashlib.sha256(replacement.encode("utf-8")).hexdigest(),
+        })
+    for record in patch_plan.get("dialogue_speakers", []):
+        identity = (record["shot"], record["dialogue_sha256"])
+        anchor = anchors.get(identity)
+        if anchor is None or not anchor["speaker_missing"]:
+            return prompt, [], ["ref2va_contract_patch_dialogue_anchor_changed"]
+        insertion = f"({record['speaker_id']}) "
+        insertions.append((anchor["start"], insertion, record))
+    patched = definition_patched
+    applied: list[tuple[int, str]] = []
+    for position, insertion, record in sorted(insertions, key=lambda item: item[0], reverse=True):
+        patched = patched[:position] + insertion + patched[position:]
+        applied.append((position, insertion))
+        operations.append(
+            {
+                "operation": "insert_dialogue_speaker",
+                "shot": record["shot"],
+                "dialogue_sha256": record["dialogue_sha256"],
+                "subject_tag": record["subject_tag"],
+                "speaker_id": record["speaker_id"],
+            }
+        )
+    reconstructed = patched
+    for position, insertion in sorted(applied, key=lambda item: item[0]):
+        if reconstructed[position : position + len(insertion)] != insertion:
+            return prompt, [], ["ref2va_contract_patch_immutability_check_failed"]
+        reconstructed = reconstructed[:position] + reconstructed[position + len(insertion) :]
+    if reconstructed != definition_patched:
+        return prompt, [], ["ref2va_contract_patch_immutability_check_failed"]
+    if replace_definitions:
+        patched_bounds = _minimax_h3_ref2va_subject_definition_bounds(reconstructed)
+        if patched_bounds is None:
+            return prompt, [], ["ref2va_contract_patch_immutability_check_failed"]
+        patched_start, patched_end = patched_bounds
+        restored = reconstructed[:patched_start] + prompt[original_start:original_end] + reconstructed[patched_end:]
+        if restored != prompt:
+            return prompt, [], ["ref2va_contract_patch_immutability_check_failed"]
+    elif reconstructed != prompt:
+        return prompt, [], ["ref2va_contract_patch_immutability_check_failed"]
+    return patched, operations, []
 
 
 def _minimax_h3_shot_has_camera_spec(shot_body: str) -> bool:
@@ -2419,12 +4711,23 @@ def _minimax_h3_ref2va_validation_reasons(
     audio_mode: str = "auto_scene_audio",
     max_prompt_chars: int = 0,
     reference_manifest: str = "",
+    minimax_h3_shot_count: str = "auto",
+    minimax_h3_dialogue_mode: str = "auto",
+    minimax_h3_dialogue_line_count: int = 2,
+    minimax_h3_dialogue_guidance: str = "",
+    minimax_h3_expected_subject_count: int = 0,
 ) -> list[str]:
     prompt = _sanitize_structured_prompt_text(prompt_text, "", 0)
     manifest = _normalize_minimax_h3_reference_manifest(reference_manifest)
     manifest_definitions = _minimax_h3_reference_definitions(manifest)
     manifest_tags = [tag for tag, _description in manifest_definitions]
     reasons = _minimax_h3_reference_manifest_validation_reasons(manifest)
+    if re.search(
+        r"(?:\[\s*)?dg\s*:[^\]\r\n]*(?:\]|$)",
+        prompt,
+        flags=re.IGNORECASE | re.MULTILINE,
+    ):
+        reasons.append("minimax_h3_prompt_contains_grounding_role_annotation")
     if max_prompt_chars > 0 and len(prompt) > max_prompt_chars:
         reasons.append("minimax_h3_prompt_truncated")
 
@@ -2464,6 +4767,22 @@ def _minimax_h3_ref2va_validation_reasons(
     detailed = sections["detailed_description"]
     soundscape = sections["overall_soundscape"]
     music = sections["non_diegetic_music"]
+    if re.fullmatch(r"/\s*A", music, flags=re.IGNORECASE):
+        reasons.append("minimax_h3_non_diegetic_music_invalid")
+
+    if len(_MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.findall(prompt)) != len(
+        _MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.findall(detailed)
+    ):
+        reasons.append("minimax_h3_dialogue_outside_timeline")
+    if _normalize_minimax_h3_dialogue_mode(minimax_h3_dialogue_mode) == "off" and (
+        _MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.search(prompt)
+    ):
+        reasons.append("minimax_h3_dialogue_forbidden")
+    _subject_speakers, _speaker_subjects, speaker_mapping_reasons = (
+        _minimax_h3_ref2va_global_speaker_mappings(prompt)
+    )
+    if speaker_mapping_reasons:
+        reasons.append("minimax_h3_dialogue_speaker_invalid")
 
     prompt_asset_tags = set(_minimax_h3_reference_tags(prompt))
     declared_asset_tags = set(manifest_tags)
@@ -2475,6 +4794,9 @@ def _minimax_h3_ref2va_validation_reasons(
     definition_items = _minimax_h3_ref_definition_items(subject_definitions)
     defined_item_tags = [tag for tag, _description in definition_items]
     defined_subjects = [tag for tag in defined_item_tags if tag.startswith("<Subject ")]
+    expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+        minimax_h3_expected_subject_count
+    )
     all_subjects = {
         f"<Subject {int(ordinal)}>"
         for ordinal in re.findall(r"<\s*Subject\s+(\d+)\s*>", prompt, flags=re.IGNORECASE)
@@ -2488,6 +4810,8 @@ def _minimax_h3_ref2va_validation_reasons(
     subject_ordinals = sorted(int(re.search(r"\d+", tag).group()) for tag in set(defined_subjects))
     if subject_ordinals and subject_ordinals != list(range(1, max(subject_ordinals) + 1)):
         reasons.append("minimax_h3_ref_subject_definition_invalid")
+    if expected_subject_count and len(set(defined_subjects)) != expected_subject_count:
+        reasons.append("minimax_h3_ref_subject_count_mismatch")
     if any(tag not in retention or tag not in detailed for tag in defined_subjects):
         reasons.append("minimax_h3_ref_subject_usage_invalid")
 
@@ -2545,6 +4869,10 @@ def _minimax_h3_ref2va_validation_reasons(
                 0,
                 "t2va",
                 "",
+                minimax_h3_shot_count,
+                minimax_h3_dialogue_mode,
+                minimax_h3_dialogue_line_count,
+                minimax_h3_dialogue_guidance,
             )
         )
 
@@ -2559,6 +4887,11 @@ def _minimax_h3_prompt_validation_reasons(
     max_prompt_chars: int = 0,
     minimax_h3_mode: str = "t2va",
     reference_manifest: str = "",
+    minimax_h3_shot_count: str = "auto",
+    minimax_h3_dialogue_mode: str = "auto",
+    minimax_h3_dialogue_line_count: int = 2,
+    minimax_h3_dialogue_guidance: str = "",
+    minimax_h3_expected_subject_count: int = 0,
 ) -> list[str]:
     if _normalize_minimax_h3_mode(minimax_h3_mode) == "ref2va":
         return _minimax_h3_ref2va_validation_reasons(
@@ -2568,6 +4901,11 @@ def _minimax_h3_prompt_validation_reasons(
             audio_mode,
             max_prompt_chars,
             reference_manifest,
+            minimax_h3_shot_count,
+            minimax_h3_dialogue_mode,
+            minimax_h3_dialogue_line_count,
+            minimax_h3_dialogue_guidance,
+            minimax_h3_expected_subject_count,
         )
     prompt = _sanitize_structured_prompt_text(prompt_text, "", 0)
     reasons: list[str] = []
@@ -2607,6 +4945,8 @@ def _minimax_h3_prompt_validation_reasons(
         reasons.append("minimax_h3_empty_overall_soundscape")
     if not music:
         reasons.append("minimax_h3_empty_non_diegetic_music")
+    elif re.fullmatch(r"/\s*A", music, flags=re.IGNORECASE):
+        reasons.append("minimax_h3_non_diegetic_music_invalid")
 
     integrated = prompt
     soundscape_index = positions[1] if len(positions) > 1 else -1
@@ -2619,7 +4959,11 @@ def _minimax_h3_prompt_validation_reasons(
         prompt,
     ):
         reasons.append("minimax_h3_extra_top_level_field")
-    if re.search(r"\[\s*\d+(?:\.\d+)?s\s*[-–—]\s*\d+(?:\.\d+)?s\s*\]", integrated, flags=re.IGNORECASE):
+    if re.search(r"\[\s*\d+(?:\.\d+)?s\s*[-–—]\s*\d+(?:\.\d+)?s\s*\]", integrated, flags=re.IGNORECASE) or re.search(
+        r"\[Shot \d+\]\s*\(?\s*\d+(?:\.\d+)?\s*s?\s*[-–—]\s*\d+(?:\.\d+)?\s*s\b",
+        integrated,
+        flags=re.IGNORECASE,
+    ):
         reasons.append("minimax_h3_noncanonical_time_range")
 
     shot_pattern = re.compile(r"\[Shot (\d+)\](?:\s+At\s+(\d{2,}):(\d{2})\.(\d{3}),\s*)?")
@@ -2638,6 +4982,9 @@ def _minimax_h3_prompt_validation_reasons(
     shot_numbers = [int(match.group(1)) for match in shots]
     if not shot_numbers or shot_numbers != list(range(1, len(shot_numbers) + 1)):
         reasons.append("minimax_h3_shot_numbering_invalid")
+    requested_shot_count = _minimax_h3_effective_shot_count(user_prompt, minimax_h3_shot_count)
+    if requested_shot_count and len(shots) != requested_shot_count:
+        reasons.append("minimax_h3_requested_shot_count_mismatch")
     shot_bodies = [
         integrated[match.end() : shots[index + 1].start() if index + 1 < len(shots) else len(integrated)].strip()
         for index, match in enumerate(shots)
@@ -2687,9 +5034,6 @@ def _minimax_h3_prompt_validation_reasons(
             ):
                 reasons.append("minimax_h3_requested_visual_medium_conflict")
 
-        requested_shot_count = _minimax_h3_requested_shot_count(user_prompt)
-        if requested_shot_count and len(shots) != requested_shot_count:
-            reasons.append("minimax_h3_requested_shot_count_mismatch")
         if any(not _minimax_h3_shot_has_camera_spec(body) for body in shot_bodies):
             reasons.append("minimax_h3_shot_camera_unspecified")
         final_hold_requested = _has_unnegated_prompt_phrase(
@@ -2759,16 +5103,58 @@ def _minimax_h3_prompt_validation_reasons(
     ):
         reasons.append("minimax_h3_unrequested_transition_effect")
 
-    if prompt.count("<d>") != integrated.count("<d>") or prompt.count("</d>") != integrated.count("</d>"):
-        reasons.append("minimax_h3_dialogue_outside_timeline")
-    if prompt.count("<d>") != prompt.count("</d>"):
-        reasons.append("minimax_h3_dialogue_tags_invalid")
-    elif "<d>" in integrated and len(re.findall(r"<d>\[[^\]\n]+\]\s*.*?</d>", integrated, flags=re.DOTALL)) != integrated.count("<d>"):
-        reasons.append("minimax_h3_dialogue_tags_invalid")
-    for dialogue in re.finditer(r"<d>", integrated):
-        preceding = integrated[max(0, dialogue.start() - 500) : dialogue.start()]
-        if not re.search(r"\(S\d+(?:\s*,\s*S\d+)*\)[^<]{0,500}$", preceding, flags=re.IGNORECASE):
-            reasons.append("minimax_h3_dialogue_speaker_invalid")
+    dialogue_mode = _normalize_minimax_h3_dialogue_mode(minimax_h3_dialogue_mode)
+    dialogue_line_count = _normalize_minimax_h3_dialogue_line_count(minimax_h3_dialogue_line_count)
+    dialogue_block_count = _minimax_h3_dialogue_block_count(integrated)
+    prompt_taglike = _MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.findall(prompt)
+    integrated_taglike = _MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.findall(integrated)
+    dialogue_structure_reasons: list[str] = []
+    if len(prompt_taglike) != len(integrated_taglike):
+        dialogue_structure_reasons.append("minimax_h3_dialogue_outside_timeline")
+    canonical_tag_count = integrated.count("<d>") + integrated.count("</d>")
+    if (
+        len(integrated_taglike) != canonical_tag_count
+        or integrated.count("<d>") != integrated.count("</d>")
+        or (
+            "<d>" in integrated
+            and len(
+                re.findall(
+                    r"<d>\[[^\]\n]+\]\s*\S(?:(?!</?d>|\[Shot \d+\]).)*?</d>",
+                    integrated,
+                    flags=re.DOTALL,
+                )
+            )
+            != integrated.count("<d>")
+        )
+    ):
+        dialogue_structure_reasons.append("minimax_h3_dialogue_tags_invalid")
+    if "minimax_h3_dialogue_tags_invalid" not in dialogue_structure_reasons:
+        shot_starts = list(re.finditer(r"\[Shot \d+\]", integrated))
+        for dialogue in re.finditer(r"<d>", integrated):
+            shot_start = max(
+                (match.end() for match in shot_starts if match.start() < dialogue.start()),
+                default=0,
+            )
+            preceding = integrated[max(shot_start, dialogue.start() - 500) : dialogue.start()]
+            if not re.search(
+                r"\(S[1-9]\d*(?:\s*,\s*S[1-9]\d*)*\)[^<]{0,500}$",
+                preceding,
+                flags=re.IGNORECASE,
+            ):
+                dialogue_structure_reasons.append("minimax_h3_dialogue_speaker_invalid")
+                break
+    reasons.extend(dialogue_structure_reasons)
+
+    if (
+        dialogue_mode == "required"
+        and not dialogue_structure_reasons
+        and dialogue_block_count != dialogue_line_count
+    ):
+        reasons.append("minimax_h3_dialogue_count_mismatch")
+    elif dialogue_mode == "off" and bool(prompt_taglike):
+        reasons.append("minimax_h3_dialogue_forbidden")
+    if dialogue_mode == "required" and _normalize_audio_mode(audio_mode) == "visual_only":
+        reasons.append("minimax_h3_dialogue_audio_mode_conflict")
 
     if _normalize_audio_mode(audio_mode) == "visual_only":
         if soundscape.casefold() != "n/a" or music.casefold() != "n/a":
@@ -2787,6 +5173,45 @@ def _minimax_h3_prompt_validation_reasons(
     return deduped
 
 
+def _reason_strings(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    reasons: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        reason = item.strip()
+        if reason and reason not in reasons:
+            reasons.append(reason)
+    return reasons
+
+
+def _strict_grounding_guard_block(
+    metadata: Any,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    if not isinstance(metadata, dict):
+        return False, [], {}
+    report = (
+        metadata.get("grounding_guard")
+        if isinstance(metadata.get("grounding_guard"), dict)
+        else {}
+    )
+    decision = str(report.get("decision", "")).strip().lower()
+    config = report.get("config") if isinstance(report.get("config"), dict) else {}
+    strict_would_block = bool(
+        report.get("schema") == GROUNDING_REPORT_SCHEMA_ID
+        and str(config.get("mode", "")).strip().lower() == "strict"
+        and (
+            report.get("would_block") is True
+            or report.get("grounding_guard_would_block") is True
+        )
+    )
+    if decision != "block" and not strict_would_block:
+        return False, [], report
+    reasons = _reason_strings(report.get("blocked_reasons"))
+    return True, reasons or ["visual_grounding_unverified"], report
+
+
 def _packet_generation_readiness(
     packet: dict[str, Any],
     context: GemmaContext,
@@ -2796,6 +5221,9 @@ def _packet_generation_readiness(
     max_prompt_chars: int = 8000,
 ) -> tuple[bool, list[str]]:
     metadata = packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
+    guard_blocked, guard_reasons, _report = _strict_grounding_guard_block(metadata)
+    if guard_blocked:
+        return False, guard_reasons
     reasons: list[str] = []
     json_parse_known = "json_parse_valid" in metadata
     if json_parse_known and not _truthy_metadata(metadata.get("json_parse_valid")):
@@ -2832,6 +5260,33 @@ def _packet_generation_readiness(
                 int(max_prompt_chars),
                 h3_mode,
                 reference_manifest,
+                target["minimax_h3_shot_count"],
+                target["minimax_h3_dialogue_mode"],
+                target["minimax_h3_dialogue_line_count"],
+                target["minimax_h3_dialogue_guidance"],
+                _normalize_minimax_h3_expected_subject_count(
+                    media_metadata.get("minimax_h3_expected_subject_count", 0)
+                ),
+            )
+        )
+    elif target["target_profile"] == "ltx":
+        ltx25_diagnostics = _ltx25_contract_diagnostics(
+            prompt_text,
+            context,
+            target,
+            media_metadata,
+        )
+        metadata["ltx25_contract"] = ltx25_diagnostics
+        metadata["ltx_generation_mode_requested"] = ltx25_diagnostics["requested_mode"]
+        metadata["ltx_generation_mode_effective"] = ltx25_diagnostics["effective_mode"]
+        metadata["ltx_generation_mode_inference"] = ltx25_diagnostics["mode_inference"]
+        reasons.extend(ltx25_diagnostics.get("reasons", []))
+        reasons.extend(
+            _ltx_exact_voiceover_validation_reasons(
+                prompt_text,
+                target["audio_mode"],
+                target["audio_guidance"],
+                context.user_prompt,
             )
         )
 
@@ -2954,6 +5409,350 @@ def _audio_guidance_text(audio_guidance: str) -> str:
     return _sanitize_prompt_text(audio_guidance, "", 700, strip_thinking=True, strip_markdown=True).rstrip(".")
 
 
+_LTX_QUOTED_TEXT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    ('"', '"', re.compile(r'"([^"\r\n]{1,500})"')),
+    ("“", "”", re.compile(r"“([^”\r\n]{1,500})”")),
+    (
+        "'",
+        "'",
+        re.compile(r"(?<!\w)'((?:[^'\r\n]|(?<=\w)'(?=\w)){1,500})'(?!\w)"),
+    ),
+    (
+        "‘",
+        "’",
+        re.compile(r"(?<!\w)‘((?:[^’\r\n]|(?<=\w)’(?=\w)){1,500})’(?!\w)"),
+    ),
+)
+_LTX_SPEECH_CUE_PATTERN = re.compile(
+    r"\b(?:voice[- ]?over|narrat(?:or|ion)|off[- ]screen\s+voice)\b",
+    flags=re.IGNORECASE,
+)
+_LTX_EXACT_VOICEOVER_PATTERN = re.compile(
+    r"\b(?:exact(?:ly)?(?:\s+words?)?|verbatim)\b",
+    flags=re.IGNORECASE,
+)
+_LTX_SINGLE_VOICEOVER_PATTERN = re.compile(
+    r"\b(?:one|single|sole)\b|\bno\s+other\s+(?:speech|dialogue|narration|voiceover|words?)\b",
+    flags=re.IGNORECASE,
+)
+_LTX_SPEECH_DELIVERY_PATTERN = re.compile(
+    r"\b(?:say(?:s|ing)?|speak(?:s|ing)?|whisper(?:s|ing)?|intone(?:s|d|ing)?|"
+    r"narrate(?:s|d|ing)?|utter(?:s|ed|ing)?|murmur(?:s|ed|ing)?|declare(?:s|d|ing)?|"
+    r"ask(?:s|ed|ing)?|repl(?:y|ies|ied|ying)|announce(?:s|d|ing)?|recite(?:s|d|ing)?|"
+    r"deliver(?:s|ed|ing)?)\b",
+    flags=re.IGNORECASE,
+)
+_LTX_VISIBLE_TEXT_QUOTE_PATTERN = re.compile(
+    r"\b(?:sign|title\s+card|caption|subtitle|screen|written\s+text|lettering|poster|billboard)\b"
+    r"[^.!?\"'”’]{0,80}\b(?:read(?:s|ing)?|say(?:s|ing)?|display(?:s|ed|ing)?|show(?:s|ed|ing)?)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _ltx_quoted_text_spans(text: str) -> list[dict[str, Any]]:
+    value = str(text or "")
+    spans: list[dict[str, Any]] = []
+    for opening, closing, pattern in _LTX_QUOTED_TEXT_PATTERNS:
+        for match in pattern.finditer(value):
+            spans.append(
+                {
+                    "start": match.start(),
+                    "end": match.end(),
+                    "opening": opening,
+                    "closing": closing,
+                    "text": match.group(1),
+                }
+            )
+    return sorted(spans, key=lambda item: (int(item["start"]), int(item["end"])))
+
+
+def _ltx_spoken_text_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def _ltx_exact_single_voiceover_request(
+    audio_guidance: str,
+    request_text: str = "",
+) -> dict[str, Any] | None:
+    guidance = _audio_guidance_text(audio_guidance)
+    if guidance and _LTX_SPEECH_CUE_PATTERN.search(guidance):
+        spans = _ltx_quoted_text_spans(guidance)
+        if len(spans) == 1:
+            span = spans[0]
+            exact_context = guidance[max(0, int(span["start"]) - 220) : int(span["start"])]
+            if (
+                _LTX_EXACT_VOICEOVER_PATTERN.search(exact_context)
+                and _LTX_SINGLE_VOICEOVER_PATTERN.search(guidance)
+            ):
+                spoken_text = re.sub(r"\s+", " ", str(span["text"])).strip()
+                if spoken_text and len(spoken_text) <= 240 and len(spoken_text.split()) <= 40:
+                    return {
+                        "guidance": guidance,
+                        "source": "target.audio_guidance",
+                        "spoken_text": spoken_text,
+                        "spoken_text_key": _ltx_spoken_text_key(spoken_text),
+                    }
+
+    # A quoted off-screen line in the user's own request is authoritative even
+    # when the optional Audio guidance widget is blank. This keeps safety from
+    # depending on one particular workflow wiring choice.
+    request = _sanitize_prompt_text(request_text, "", 0)
+    request_spans = [
+        span
+        for span in _ltx_quoted_text_spans(request)
+        if _ltx_quote_has_speech_cue(request, span)
+    ]
+    if len(request_spans) != 1:
+        return None
+    span = request_spans[0]
+    spoken_text = re.sub(r"\s+", " ", str(span["text"])).strip()
+    if not spoken_text or len(spoken_text) > 240 or len(spoken_text.split()) > 40:
+        return None
+    return {
+        "guidance": request,
+        "source": "context.user_prompt",
+        "spoken_text": spoken_text,
+        "spoken_text_key": _ltx_spoken_text_key(spoken_text),
+    }
+
+
+def _ltx_quote_has_any_speech_cue(prompt: str, span: dict[str, Any]) -> bool:
+    start = max(0, int(span["start"]) - 240)
+    preceding = prompt[start : int(span["start"])]
+    sentence_parts = re.split(r"[.!?][\"'”’]?\s+", preceding)
+    attribution = sentence_parts[-1] if sentence_parts else preceding
+    if _LTX_VISIBLE_TEXT_QUOTE_PATTERN.search(attribution):
+        return False
+    return bool(_LTX_SPEECH_DELIVERY_PATTERN.search(attribution))
+
+
+def _ltx_quote_has_speech_cue(prompt: str, span: dict[str, Any]) -> bool:
+    start = max(0, int(span["start"]) - 240)
+    preceding = prompt[start : int(span["start"])]
+    sentence_parts = re.split(r"[.!?][\"'”’]?\s+", preceding)
+    attribution = sentence_parts[-1] if sentence_parts else preceding
+    cue_matches = list(_LTX_SPEECH_CUE_PATTERN.finditer(attribution))
+    if not cue_matches:
+        return False
+    governed_text = attribution[cue_matches[-1].start() :]
+    if _LTX_VISIBLE_TEXT_QUOTE_PATTERN.search(governed_text):
+        return False
+    return bool(_ltx_quote_has_any_speech_cue(prompt, span) or governed_text.rstrip().endswith(":"))
+
+
+def _ltx_voiceover_clause_start(prompt: str, quote_start: int) -> int | None:
+    before_quote = prompt[: max(0, int(quote_start))]
+    sentence_start = 0
+    for match in re.finditer(r"[.!?][\"'”’]?\s+", before_quote):
+        sentence_start = match.end()
+    attribution = prompt[sentence_start:quote_start]
+    cue_matches = list(_LTX_SPEECH_CUE_PATTERN.finditer(attribution))
+    if not cue_matches:
+        return None
+    cue_position = cue_matches[-1].start()
+    clause_start = 0
+    for match in re.finditer(
+        r"(?:,\s*)?\b(?:while|then|and|as)\s+(?=(?:an?|the)\b)",
+        attribution,
+        flags=re.IGNORECASE,
+    ):
+        if match.end() <= cue_position:
+            clause_start = match.start()
+    if clause_start == 0:
+        for match in re.finditer(
+            r"[,;]\s+(?=(?:an?|the)\s+[^,;.!?]{0,160}\b(?:voice[- ]?over|narrator)\b)",
+            attribution,
+            flags=re.IGNORECASE,
+        ):
+            if match.end() <= cue_position:
+                clause_start = match.start()
+    return sentence_start + clause_start
+
+
+def _ltx_terminal_voiceover_cue(prompt: str, clause_start: int, quote_start: int) -> str:
+    cue = prompt[clause_start:quote_start].strip()
+    cue = re.sub(r"^[,;:\s]+", "", cue)
+    cue = re.sub(r"^(?:while|then|and|as)\s+", "", cue, flags=re.IGNORECASE)
+    cue = cue.rstrip(" ,;:")
+    if (
+        not cue
+        or len(cue) > 220
+        or not _LTX_SPEECH_CUE_PATTERN.search(cue)
+    ):
+        cue = "an off-screen narrator speaks"
+    elif cue[:1].isupper():
+        cue = cue[:1].lower() + cue[1:]
+    if not re.search(r"\b(?:exactly once|one time)\b", cue, flags=re.IGNORECASE):
+        cue += " exactly once"
+    return f"Over the final visual beat, {cue}"
+
+
+def _repair_ltx_exact_voiceover_boundary(
+    prompt: str,
+    audio_guidance: str,
+    max_chars: int = 8000,
+    audio_mode: str = "explicit_sound_design",
+    request_text: str = "",
+) -> tuple[str, dict[str, Any]]:
+    value = _sanitize_prompt_text(prompt, "", 0)
+    request = _ltx_exact_single_voiceover_request(audio_guidance, request_text)
+    report: dict[str, Any] = {
+        "eligible": bool(request),
+        "applied": False,
+        "strategy": "terminal_exact_offscreen_voiceover",
+        "source": str(request.get("source", "none")) if request else "none",
+    }
+    if _normalize_audio_mode(audio_mode) == "visual_only":
+        report["eligible"] = False
+        report["status"] = "disabled_for_visual_only"
+        return value, report
+    if request is None:
+        report["status"] = "not_applicable"
+        return value, report
+
+    spoken_text = str(request["spoken_text"])
+    spoken_key = str(request["spoken_text_key"])
+    report["spoken_text_sha256"] = hashlib.sha256(spoken_text.encode("utf-8")).hexdigest()[:16]
+    spans = _ltx_quoted_text_spans(value)
+    all_speech_spans = [span for span in spans if _ltx_quote_has_any_speech_cue(value, span)]
+    cue_spans = [span for span in spans if _ltx_quote_has_speech_cue(value, span)]
+    matching = [span for span in cue_spans if _ltx_spoken_text_key(span["text"]) == spoken_key]
+    report["all_speech_quote_count"] = len(all_speech_spans)
+    report["speech_cue_quote_count"] = len(cue_spans)
+    report["matching_quote_count"] = len(matching)
+    if len(all_speech_spans) != 1:
+        report["status"] = "additional_or_ambiguous_speech"
+        return value, report
+    if len(cue_spans) != 1 or len(matching) != 1:
+        report["status"] = "ambiguous_or_missing_model_voiceover"
+        return value, report
+
+    span = matching[0]
+    expected_quote = f'"{spoken_text}"'
+    if (
+        int(span["end"]) == len(value)
+        and str(span["opening"]) == '"'
+        and str(span["closing"]) == '"'
+        and value.endswith(expected_quote)
+    ):
+        report["status"] = "already_terminal"
+        return value, report
+
+    clause_start = _ltx_voiceover_clause_start(value, int(span["start"]))
+    if clause_start is None:
+        report["status"] = "voiceover_clause_not_found"
+        return value, report
+    voiceover_sentence_start = 0
+    for sentence_boundary in re.finditer(
+        r"[.!?][\"'”’]?\s+",
+        value[: int(span["start"])],
+    ):
+        voiceover_sentence_start = sentence_boundary.end()
+    if re.search(
+        r"\b(?:at\s+the\s+(?:beginning|start)|at\s+first|initially|the\s+scene\s+opens|"
+        r"before\s+(?:the|any)|early\s+in)\b",
+        value[voiceover_sentence_start : int(span["start"])],
+        flags=re.IGNORECASE,
+    ):
+        report["status"] = "explicit_nonterminal_timing"
+        return value, report
+    terminal_cue = _ltx_terminal_voiceover_cue(value, clause_start, int(span["start"]))
+
+    before = value[:clause_start].rstrip(" ,;:")
+    after = value[int(span["end"]) :].lstrip()
+    if after.startswith(".") and spoken_text.endswith((".", "!", "?")):
+        after = after[1:].lstrip()
+    after = re.sub(r"^[,;:]\s*", "", after)
+    after = re.sub(r"^(?:and|then)\s+", "", after, flags=re.IGNORECASE)
+    after = re.sub(r"^while\s+", "Meanwhile, ", after, flags=re.IGNORECASE)
+    if after and after[:1].islower():
+        after = after[:1].upper() + after[1:]
+    if before and not re.search(r"[.!?][\"'”’]?$", before):
+        before += "."
+    visual_prompt = _single_paragraph(" ".join(part for part in (before, after) if part))
+    repaired = _single_paragraph(f"{visual_prompt} {terminal_cue}: {expected_quote}")
+    if max_chars > 0 and len(repaired) > int(max_chars):
+        report["status"] = "repair_would_exceed_prompt_limit"
+        return value, report
+    repaired_spans = _ltx_quoted_text_spans(repaired)
+    repaired_matching_cues = [
+        candidate
+        for candidate in repaired_spans
+        if _ltx_quote_has_speech_cue(repaired, candidate)
+        and _ltx_spoken_text_key(candidate["text"]) == spoken_key
+    ]
+    if (
+        not repaired.endswith(expected_quote)
+        or len(repaired_matching_cues) != 1
+        or int(repaired_matching_cues[0]["end"]) != len(repaired)
+    ):
+        report["status"] = "repair_postcondition_failed"
+        return value, report
+    report["applied"] = True
+    report["status"] = "repaired"
+    return repaired, report
+
+
+def _ltx_exact_voiceover_validation_reasons(
+    prompt: str,
+    audio_mode: str,
+    audio_guidance: str,
+    request_text: str = "",
+) -> list[str]:
+    value = _sanitize_prompt_text(prompt, "", 0)
+    spans = _ltx_quoted_text_spans(value)
+    all_speech_spans = [span for span in spans if _ltx_quote_has_any_speech_cue(value, span)]
+    if _normalize_audio_mode(audio_mode) == "visual_only":
+        return ["ltx_visual_only_contains_speech"] if all_speech_spans else []
+    request = _ltx_exact_single_voiceover_request(audio_guidance, request_text)
+    if request is None:
+        return []
+    spoken_text = str(request["spoken_text"])
+    spoken_key = str(request["spoken_text_key"])
+    cue_spans = [span for span in spans if _ltx_quote_has_speech_cue(value, span)]
+    matching = [span for span in cue_spans if _ltx_spoken_text_key(span["text"]) == spoken_key]
+    reasons: list[str] = []
+    if len(all_speech_spans) != 1:
+        reasons.append("ltx_exact_voiceover_additional_or_ambiguous_speech")
+    if len(cue_spans) != 1 or len(matching) != 1:
+        reasons.append("ltx_exact_voiceover_missing_or_ambiguous")
+        return reasons
+    span = matching[0]
+    if str(span["opening"]) != '"' or str(span["closing"]) != '"':
+        reasons.append("ltx_exact_voiceover_quote_noncanonical")
+    if not spoken_text.endswith((".", "!", "?")):
+        reasons.append("ltx_exact_voiceover_terminal_punctuation_missing")
+    if int(span["end"]) != len(value) or not value.endswith(f'"{spoken_text}"'):
+        reasons.append("ltx_exact_voiceover_not_terminal")
+    return reasons
+
+
+def _ltx25_contract_diagnostics(
+    prompt: str,
+    context: GemmaContext,
+    target: TargetProfileConfig | dict[str, Any],
+    media_metadata: dict[str, Any],
+) -> dict[str, Any]:
+    target_dict = _target_profile_config_to_dict(target)
+    mode_report = _ltx25_mode_report(target_dict["ltx_generation_mode"], media_metadata)
+    planning_duration = _ltx25_planning_duration_seconds(
+        media_metadata,
+        target_dict["target_duration_seconds"],
+        context.user_prompt,
+    )
+    validation = validate_ltx25_prompt(
+        prompt,
+        mode_report,
+        media_metadata,
+        planning_duration,
+    )
+    validation["requested_mode"] = mode_report["configured_mode"]
+    validation["effective_mode"] = mode_report["resolved_mode"]
+    validation["mode_inference"] = mode_report["resolution_source"]
+    validation["planning_duration_seconds"] = round(planning_duration, 3)
+    return validation
+
+
 def _contains_audio_terms(prompt: str) -> bool:
     return bool(
         re.search(
@@ -3021,6 +5820,26 @@ def _effective_duration_seconds(media_metadata: dict[str, Any], target_duration_
     return _safe_float(media_metadata.get("duration_seconds"), 0.0)
 
 
+def _ltx25_planning_duration_seconds(
+    media_metadata: dict[str, Any],
+    target_duration_seconds: float,
+    user_prompt: str = "",
+) -> float:
+    return (
+        _effective_duration_seconds(media_metadata, target_duration_seconds)
+        or _explicit_prompt_duration_seconds(user_prompt)
+        or 5.0
+    )
+
+
+def _ltx25_mode_report(
+    configured_mode: Any,
+    media_metadata: dict[str, Any],
+) -> dict[str, Any]:
+    image_count = int(max(0.0, _safe_float(media_metadata.get("sampled_frame_count"), 0.0)))
+    return resolve_ltx25_generation_mode(configured_mode, media_metadata, image_count)
+
+
 def _duration_unit_seconds(value: str, unit: str) -> float:
     multiplier = 3600.0 if unit.lower().startswith(("h", "hr")) else 60.0 if unit.lower().startswith(("m", "min")) else 1.0
     return _safe_float(value, 0.0) * multiplier
@@ -3083,12 +5902,29 @@ def _target_context(
     creative_strength: float = 0.6,
     negative_prompt_mode: str = "auto",
     negative_prompt_guidance: str = "",
+    ltx_generation_mode: str = "auto",
+    user_prompt: str = "",
 ) -> dict[str, Any]:
     effective_duration = round(_effective_duration_seconds(media_metadata, target_duration_seconds), 3)
+    ltx_mode_report = _ltx25_mode_report(ltx_generation_mode, media_metadata)
+    ltx_planning_duration = _ltx25_planning_duration_seconds(
+        media_metadata,
+        target_duration_seconds,
+        user_prompt,
+    )
     return {
         "target_duration_seconds": effective_duration,
         "ltx_duration_seconds": effective_duration,
         "ltx_style": _clean_control_text(ltx_style, 240),
+        "ltx25_contract_schema": LTX25_CONTRACT_SCHEMA,
+        "ltx_generation_mode_requested": ltx_mode_report["configured_mode"],
+        "ltx_generation_mode_effective": ltx_mode_report["resolved_mode"],
+        "ltx_generation_mode_inference": ltx_mode_report["resolution_source"],
+        "ltx_planning_duration_seconds": round(ltx_planning_duration, 3),
+        "ltx_complexity_limits": ltx25_complexity_budget(
+            ltx_mode_report["resolved_mode"],
+            ltx_planning_duration,
+        ),
         "ideogram_aspect_ratio": ideogram_aspect_ratio,
         "ideogram_render_style": _clean_control_text(ideogram_render_style, 240),
         "ideogram_exact_text": _sanitize_prompt_text(
@@ -3146,10 +5982,142 @@ def _creativity_instruction(creativity_mode: str, creative_strength: float) -> s
     )
 
 
+def _creative_strength_band(creative_strength: Any) -> str:
+    strength = _normalize_creative_strength(creative_strength)
+    if strength <= 0.05:
+        return "faithful"
+    if strength <= 0.35:
+        return "subtle"
+    if strength <= 0.8:
+        return "moderate"
+    if strength <= 1.15:
+        return "strong"
+    return "maximal"
+
+
+def _ltx_motion_ambition_instruction(creative_strength: Any) -> str:
+    """Translate creative strength into camera-path ambition for LTX video."""
+
+    band = _creative_strength_band(creative_strength)
+    if band == "subtle":
+        return (
+            "Use deliberate camera motion with visible but restrained displacement or parallax and a concrete end frame."
+        )
+    if band == "moderate":
+        return (
+            "Use clearly perceptible spatial displacement, compatible layered camera-motion phases, layered parallax, and an intentional ending composition."
+        )
+    if band == "strong":
+        return (
+            "Use assertive multi-phase spatial travel with purposeful acceleration or deceleration, layered parallax, and a decisive ending composition."
+        )
+    if band == "maximal":
+        return (
+            "Use an ambitious but physically executable compound camera path with pronounced spatial travel, speed variation, foreground occlusion or reveal, layered parallax, and a decisive visual payoff."
+        )
+    return "Add no optional camera move."
+
+
+def _ltx_creativity_instruction(
+    creativity_mode: str,
+    creative_strength: float,
+    generation_mode: str,
+) -> str:
+    """Return LTX-specific creativity policy instead of image-prompt residue.
+
+    Creativity changes *what kind* of compatible detail the Director may add;
+    it is deliberately separate from sampling temperature and seed.  Conditioned
+    modes keep their frame anchors authoritative while still giving every mode a
+    useful temporal-motion and sound vocabulary.
+    """
+
+    mode = _normalize_creativity_mode(creativity_mode)
+    strength = _normalize_creative_strength(creative_strength)
+    band = _creative_strength_band(strength)
+    resolved_mode = normalize_ltx25_generation_mode(generation_mode)
+    conditioned = resolved_mode in {"image_to_video", "first_last_frame"}
+
+    if mode == "faithful" or band == "faithful":
+        treatment = (
+            "Faithful LTX direction: execute only motion, camera behavior, sound, and visible changes required by the brief or supported by the supplied media. "
+            "Preserve requested camera speed, direction, and every compatible movement phase; do not downgrade fast, energetic, or compound choreography to a slow or static move. "
+            "Add no optional subject, prop, location, story beat, cut, camera move, dialogue, or stylistic premise."
+        )
+    elif mode == "editorial":
+        treatment = (
+            f"Editorial LTX direction at {band} intensity (strength {strength}): improve clarity and polish through controlled blocking, readable action timing, "
+            "coherent material response, restrained atmospheric detail, clean causal sound, and precise subject-responsive tracking or reframing. "
+            "Choose a clean continuous lateral, depth, or vertical path when camera motion improves legibility. Do not introduce typography unless the brief requests visible text."
+        )
+    elif mode == "cinematic":
+        treatment = (
+            f"Cinematic LTX direction at {band} intensity (strength {strength}): emphasize filmic pacing, purposeful blocking, lens/depth and focus behavior, "
+            "motivated lighting response, atmosphere, synchronized sound, and a designed spatial camera path. "
+            "Choose a coherent subset of dolly, truck, boom, arc, orbit, controlled handheld pursuit, foreground passes, and focus transitions rather than defaulting to a generic pan or slow zoom."
+        )
+    elif mode == "concept_art":
+        treatment = (
+            f"Concept-art LTX direction at {band} intensity (strength {strength}): emphasize distinctive but coherent material, color, silhouette, environmental response, "
+            "imaginative motion by existing visible elements, expressive perspective change, and bold but continuous parallax. "
+            "Let lateral, vertical, orbital, or depth travel reveal the existing design without turning visual treatment into extra subjects, locations, cuts, or unrelated story beats."
+        )
+    else:
+        treatment = (
+            f"Wild LTX direction at {band} intensity (strength {strength}): push one bold, coherent motion-and-sound premise using the requested or already visible subjects, props, and setting. "
+            "Choose one memorable compound camera-subject interaction—such as accelerating pursuit, a sweeping arc or orbit, a boom or roll, or an occlusion reveal—over multiplying actors, cuts, locations, or contradictory visual facts."
+        )
+
+    if mode != "faithful" and band != "faithful":
+        treatment = (
+            f"{treatment} {_ltx_motion_ambition_instruction(strength)} "
+            "Do not default to a locked shot, a slow zoom, or a generic pan solely because the input is a still image. "
+            "Honor any explicit locked-off, static-camera, motion-path, or speed instruction from the user or verified media."
+        )
+
+    if conditioned:
+        if resolved_mode == "first_last_frame":
+            if mode == "faithful" or band == "faithful":
+                precedence = (
+                    "Frame anchors, explicit style guidance, user facts, exact speech, and the continuity contract take precedence over creativity. "
+                    "The supplied frames fix both endpoint poses, framing, compositions, and camera geometries, but they do not fix the camera path between them. Preserve every explicitly requested camera speed, direction, and compatible phase exactly. When the bridge is unspecified, choose the least-invasive physically suitable continuous camera state or path that connects the exact endpoints. "
+                    "Always honor an explicit locked-off or static-camera instruction; it wins over the creativity mode. "
+                    "Do not add or replace a subject or actor, cut, location, time of day, endpoint camera geometry, or other anchored visual fact."
+                )
+            else:
+                precedence = (
+                    "Frame anchors, explicit style guidance, user facts, exact speech, and the continuity contract take precedence over creativity. "
+                    "The supplied frames fix both endpoint poses, framing, compositions, and camera geometries, but they do not fix the camera path between them or require an inert bridge. An otherwise unspecified bridge may use the selected mode's dynamic, physically continuous camera choreography between those exact endpoints. "
+                    "Always honor an explicit locked-off or static-camera instruction; it wins over the creativity mode. "
+                    "Do not add or replace a subject or actor, cut, location, time of day, endpoint camera geometry, or other anchored visual fact."
+                )
+        else:
+            if mode == "faithful" or band == "faithful":
+                precedence = (
+                    "Frame anchors, explicit style guidance, user facts, exact speech, and the continuity contract take precedence over creativity. "
+                    "The supplied first frame fixes the opening pose, framing, composition, and camera geometry only at the first instant; it does not fix the future camera trajectory or imply a locked camera afterward. Preserve every explicitly requested camera speed, direction, and compatible phase exactly. When the future path is unspecified, choose the least-invasive physically suitable continuous camera state or path from that exact opening. "
+                    "Always honor an explicit locked-off or static-camera instruction; it wins over the creativity mode. "
+                    "Do not add or replace a subject or actor, cut, location, time of day, opening camera geometry, or other anchored visual fact."
+                )
+            else:
+                precedence = (
+                    "Frame anchors, explicit style guidance, user facts, exact speech, and the continuity contract take precedence over creativity. "
+                    "The supplied first frame fixes the opening pose, framing, composition, and camera geometry only at the first instant; it does not fix the future camera trajectory or imply a locked camera afterward. An otherwise unspecified future camera path may use the selected mode's dynamic, physically continuous camera choreography from that exact opening. "
+                    "Always honor an explicit locked-off or static-camera instruction; it wins over the creativity mode. "
+                    "Do not add or replace a subject or actor, cut, location, time of day, opening camera geometry, or other anchored visual fact."
+                )
+    else:
+        precedence = (
+            "The user brief, explicit style guidance, exact speech, duration, shot budget, and continuity contract take precedence over creativity. "
+            "Keep every addition visible or audible within the available time."
+        )
+    return f"{treatment} {precedence}"
+
+
 def _target_structure_anchor(
     target_profile: str,
     ideogram_json_output: bool,
     minimax_h3_mode: str = "t2va",
+    ltx_generation_mode: str = "text_to_video",
 ) -> str:
     profile = _normalize_target_profile(target_profile)
     if profile == "minimax_h3":
@@ -3176,9 +6144,21 @@ def _target_structure_anchor(
             "Ideogram prompt: source time-of-day, exposure, lens/depth-of-field, and lighting -> background -> primary subject -> spatial lighting/style -> exact quoted text content. "
             "Keep text placement and typography concrete."
         )
+    ltx_mode = normalize_ltx25_generation_mode(ltx_generation_mode)
+    if ltx_mode == "image_to_video":
+        return (
+            "LTX-2.5 I2V prompt: exact supplied first-frame facts -> one continuous plausible subject action and physically continuous camera path -> concrete ending composition -> synchronized sound when enabled. Compatible simultaneous or sequential camera-motion phases may form that path. Write one chronological paragraph with no cuts."
+        )
+    if ltx_mode == "first_last_frame":
+        return (
+            "LTX-2.5 FLF prompt: exact supplied first-frame facts -> one continuous causal transition -> exact supplied last-frame state -> synchronized sound when enabled. Write one chronological paragraph with no cuts."
+        )
+    if ltx_mode == "legacy_video":
+        return (
+            "LTX-2.5 source-video prompt: source identity -> opening framing -> chronological action and observed camera choreography -> lens/focus/exposure/blocking -> closing framing -> sound when enabled. Write one continuous ready-to-generate paragraph."
+        )
     return (
-        "LTX prompt: source identity -> first-frame framing -> chronological subject action -> observed camera choreography and camera-subject relationship -> "
-        "lens/focus/exposure/blocking -> lighting/style -> ending composition -> sound when enabled. Write one continuous ready-to-generate paragraph."
+        "LTX-2.5 T2V prompt: established subjects and setting -> opening shot scale, camera state, and viewpoint -> chronological action within the duration budget -> ending composition -> synchronized sound when enabled. Write one continuous ready-to-generate paragraph."
     )
 
 
@@ -3218,11 +6198,44 @@ def _apply_negative_prompt_policy(value: Any, mode: str, guidance: str) -> str:
     return _sanitize_prompt_text(str(value or ""), "", 1200)
 
 
-def _creative_art_direction_phrase(creativity_mode: str, creative_strength: float, target: str = "image") -> str:
+def _creative_art_direction_phrase(
+    creativity_mode: str,
+    creative_strength: float,
+    target: str = "image",
+    generation_mode: str = "text_to_video",
+) -> str:
     mode = _normalize_creativity_mode(creativity_mode)
     strength = _normalize_creative_strength(creative_strength)
     if strength <= 0.05 or mode == "faithful":
         return ""
+    target_value = str(target or "image").strip().lower().replace("-", "_").replace(".", "_").replace(" ", "_")
+    if target_value in {"ltx", "ltx2", "ltx2_3", "ltx_2_3", "ltx2_5", "ltx_2_5"}:
+        band = _creative_strength_band(strength)
+        conditioned = normalize_ltx25_generation_mode(generation_mode) in {
+            "image_to_video",
+            "first_last_frame",
+        }
+        if mode == "editorial":
+            phrase = (
+                f"{band.capitalize()} editorial treatment keeps the action legible through polished blocking, precise subject-responsive tracking or reframing, material response, restrained atmosphere, and causal sound."
+            )
+        elif mode == "cinematic":
+            phrase = (
+                f"{band.capitalize()} cinematic treatment uses a designed continuous dolly, truck, boom, arc, orbit, or controlled handheld path with filmic pacing, layered parallax, motivated focus and depth behavior, atmospheric response, and synchronized sound."
+            )
+        elif mode == "concept_art":
+            phrase = (
+                f"{band.capitalize()} concept-art treatment gives existing forms and materials imaginative but coherent motion, expressive continuous perspective travel, bold parallax, color response, and atmospheric detail."
+            )
+        else:
+            phrase = (
+                f"{band.capitalize()} wild treatment drives one bold, physically continuous compound camera-subject interaction and sound payoff among the requested or already visible subjects and props."
+            )
+        if conditioned:
+            return (
+                f"{phrase} The supplied frame anchors remain exact at their anchored instants; no new actor, location, cut, or unrelated action is introduced. A still anchor does not require the camera to remain locked between anchored instants."
+            )
+        return f"{phrase} No extra cut, actor, or unrelated action is introduced."
     if mode == "editorial":
         return "Refined editorial art direction adds premium materials, deliberate styling, polished lighting, and a clear visual hierarchy."
     if mode == "cinematic":
@@ -3234,7 +6247,7 @@ def _creative_art_direction_phrase(creativity_mode: str, creative_strength: floa
 
 def _normalize_target_profile(target_profile: str) -> str:
     value = (target_profile or "").strip().lower().replace("-", "_").replace(".", "_").replace(" ", "_")
-    if value in {"ltx2", "ltx2_3", "ltx_2_3", "ltx"}:
+    if value in {"ltx2", "ltx2_3", "ltx_2_3", "ltx2_5", "ltx_2_5", "ltx"}:
         return "ltx"
     if value in {"ideogram", "ideogram4", "ideogram4_json", "ideogram_4"}:
         return "ideogram4"
@@ -3252,6 +6265,23 @@ def _normalize_minimax_h3_mode(mode: str) -> str:
     return "t2va"
 
 
+_MINIMAX_H3_REFERENCE_MANIFEST_PRESETS = {
+    "custom": "",
+    "1 image - all visual attributes": (
+        "<Picture 1>: [dg:identity,appearance,color,environment,lighting,composition] "
+        "sole visual reference for all reusable visible content and scene attributes; picture count does not determine semantic Subject count."
+    ),
+    "2 images - subject + environment/style": (
+        "<Picture 1>: [dg:identity,appearance,color] protagonist identity, face, body, silhouette, colors, wardrobe, "
+        "accessories, and distinguishing traits; preserve exactly across every shot; this is a full-sequence reference, "
+        "not a first or last frame.\n"
+        "<Picture 2>: [dg:environment,lighting,color,composition] environment, production design, palette, lighting, "
+        "composition, and visual style; do not copy any pictured person or creature identity; this is a full-sequence "
+        "reference, not a keyframe."
+    ),
+}
+
+
 def _normalize_minimax_h3_reference_manifest(manifest: str) -> str:
     value = _sanitize_structured_prompt_text(manifest, "", 6000)
     return re.sub(
@@ -3260,6 +6290,24 @@ def _normalize_minimax_h3_reference_manifest(manifest: str) -> str:
         value,
         flags=re.IGNORECASE,
     )
+
+
+def _resolve_minimax_h3_reference_manifest(manifest: str, preset: Any = "custom") -> str:
+    selected = str(preset if preset is not None else "custom").strip().lower()
+    preset_manifest = _MINIMAX_H3_REFERENCE_MANIFEST_PRESETS.get(selected, "")
+    return _normalize_minimax_h3_reference_manifest(preset_manifest or manifest)
+
+
+def _strip_grounding_role_annotations(text: str) -> str:
+    return re.sub(
+        # Accept the canonical closed form and a line-dangling form produced
+        # when generation truncates before the closing bracket. Do not consume
+        # neighboring lines, since each manifest role is line scoped.
+        r"[ \t]*(?:\[\s*)?dg\s*:[^\]\r\n]*(?:\]|(?=\r?$))[ \t]*",
+        " ",
+        str(text or ""),
+        flags=re.IGNORECASE | re.MULTILINE,
+    ).strip()
 
 
 def _minimax_h3_reference_tags(text: str) -> list[str]:
@@ -3704,6 +6752,7 @@ def _target_profile_config_to_dict(config: TargetProfileConfig | dict[str, Any] 
         "audio_guidance": _audio_guidance_text(str(data.get("audio_guidance", ""))),
         "target_duration_seconds": max(0.0, _safe_float(data.get("target_duration_seconds"), 0.0)),
         "ltx_style": _clean_control_text(str(data.get("ltx_style", "")), 240),
+        "ltx_generation_mode": normalize_ltx25_generation_mode(data.get("ltx_generation_mode", "auto")),
         "ideogram_aspect_ratio": str(data.get("ideogram_aspect_ratio", "1:1") or "1:1"),
         "ideogram_render_style": _clean_control_text(str(data.get("ideogram_render_style", "")), 240),
         "ideogram_exact_text": _sanitize_prompt_text(
@@ -3717,6 +6766,16 @@ def _target_profile_config_to_dict(config: TargetProfileConfig | dict[str, Any] 
         "negative_prompt_mode": _normalize_negative_prompt_mode(str(data.get("negative_prompt_mode", "auto"))),
         "negative_prompt_guidance": _negative_prompt_guidance_text(str(data.get("negative_prompt_guidance", ""))),
         "minimax_h3_mode": _normalize_minimax_h3_mode(str(data.get("minimax_h3_mode", "t2va"))),
+        "minimax_h3_shot_count": _normalize_minimax_h3_shot_count(data.get("minimax_h3_shot_count", "auto")),
+        "minimax_h3_dialogue_mode": _normalize_minimax_h3_dialogue_mode(
+            data.get("minimax_h3_dialogue_mode", "auto")
+        ),
+        "minimax_h3_dialogue_line_count": _normalize_minimax_h3_dialogue_line_count(
+            data.get("minimax_h3_dialogue_line_count", 2)
+        ),
+        "minimax_h3_dialogue_guidance": _minimax_h3_dialogue_guidance_text(
+            data.get("minimax_h3_dialogue_guidance", "")
+        ),
     }
 
 
@@ -3733,6 +6792,11 @@ def _make_target_profile_config(
     negative_prompt_mode: str = "auto",
     negative_prompt_guidance: str = "",
     minimax_h3_mode: str = "t2va",
+    minimax_h3_shot_count: str = "auto",
+    minimax_h3_dialogue_mode: str = "auto",
+    minimax_h3_dialogue_line_count: int = 2,
+    minimax_h3_dialogue_guidance: str = "",
+    ltx_generation_mode: str = "auto",
 ) -> TargetProfileConfig:
     data = _target_profile_config_to_dict(
         {
@@ -3748,6 +6812,11 @@ def _make_target_profile_config(
             "negative_prompt_mode": negative_prompt_mode,
             "negative_prompt_guidance": negative_prompt_guidance,
             "minimax_h3_mode": minimax_h3_mode,
+            "minimax_h3_shot_count": minimax_h3_shot_count,
+            "minimax_h3_dialogue_mode": minimax_h3_dialogue_mode,
+            "minimax_h3_dialogue_line_count": minimax_h3_dialogue_line_count,
+            "minimax_h3_dialogue_guidance": minimax_h3_dialogue_guidance,
+            "ltx_generation_mode": ltx_generation_mode,
         }
     )
     return TargetProfileConfig(**data)
@@ -3923,6 +6992,8 @@ def _fit_reference_image_to_video_frames(reference_image: Any, video_frames: Any
 _MINIMAX_H3_REFINABLE_REASONS = {
     "minimax_h3_prompt_truncated",
     "minimax_h3_extra_top_level_field",
+    "minimax_h3_non_diegetic_music_invalid",
+    "minimax_h3_prompt_contains_grounding_role_annotation",
     "minimax_h3_noncanonical_time_range",
     "minimax_h3_shot_syntax_invalid",
     "minimax_h3_unlabeled_cut",
@@ -3942,6 +7013,11 @@ _MINIMAX_H3_REFINABLE_REASONS = {
     "minimax_h3_battle_result_missing",
     "minimax_h3_cut_transition_invalid",
     "minimax_h3_orphaned_sound_event",
+    "minimax_h3_dialogue_outside_timeline",
+    "minimax_h3_dialogue_tags_invalid",
+    "minimax_h3_dialogue_speaker_invalid",
+    "minimax_h3_dialogue_count_mismatch",
+    "minimax_h3_dialogue_forbidden",
     "minimax_h3_ref_sections_invalid",
     "minimax_h3_ref_field_order_invalid",
     "minimax_h3_ref_field_spacing_invalid",
@@ -3954,12 +7030,50 @@ _MINIMAX_H3_REFINABLE_REASONS = {
     "minimax_h3_ref_missing_asset_tag",
     "minimax_h3_ref_undefined_tag",
     "minimax_h3_ref_subject_definition_invalid",
+    "minimax_h3_ref_subject_count_mismatch",
     "minimax_h3_ref_subject_usage_invalid",
     "minimax_h3_ref_summary_invalid",
     "minimax_h3_ref_retention_invalid",
     "minimax_h3_ref_style_opening_missing",
     "minimax_h3_ref_detailed_description_short",
 }
+
+_MINIMAX_H3_CATASTROPHIC_STRUCTURE_REASONS = {
+    "minimax_h3_prompt_truncated",
+    "minimax_h3_extra_top_level_field",
+    "minimax_h3_opening_invalid",
+    "minimax_h3_field_order_invalid",
+    "minimax_h3_field_spacing_invalid",
+    "minimax_h3_missing_integrated_multimodal_description",
+    "minimax_h3_missing_overall_soundscape",
+    "minimax_h3_missing_non_diegetic_music",
+    "minimax_h3_empty_overall_soundscape",
+    "minimax_h3_empty_non_diegetic_music",
+    "minimax_h3_ref_sections_invalid",
+    "minimax_h3_ref_field_order_invalid",
+    "minimax_h3_ref_field_spacing_invalid",
+    "minimax_h3_ref_missing_subject_definitions",
+    "minimax_h3_ref_missing_summary",
+    "minimax_h3_ref_missing_retention_analysis",
+    "minimax_h3_ref_missing_detailed_description",
+    "minimax_h3_ref_missing_overall_soundscape",
+    "minimax_h3_ref_missing_non_diegetic_music",
+}
+
+
+def _minimax_h3_refinement_candidate_rank(
+    candidate_prompt: str,
+    reasons: list[str],
+    parse_valid: bool,
+    salvage_warning: str = "",
+) -> tuple[int, int, int, int]:
+    normalized_reasons = list(dict.fromkeys(str(reason) for reason in reasons if str(reason)))
+    return (
+        int(not parse_valid or bool(str(salvage_warning or "").strip())),
+        int(not str(candidate_prompt or "").strip()),
+        sum(reason in _MINIMAX_H3_CATASTROPHIC_STRUCTURE_REASONS for reason in normalized_reasons),
+        len(normalized_reasons),
+    )
 
 
 def _build_minimax_h3_refinement_prompt(
@@ -3971,11 +7085,47 @@ def _build_minimax_h3_refinement_prompt(
     minimax_h3_mode: str = "t2va",
     reference_manifest: str = "",
     strict_retry: bool = False,
+    minimax_h3_shot_count: str = "auto",
+    native_prompt_only: bool = False,
+    minimax_h3_dialogue_mode: str = "auto",
+    minimax_h3_dialogue_line_count: int = 2,
+    minimax_h3_dialogue_guidance: str = "",
+    minimax_h3_expected_subject_count: int = 0,
 ) -> str:
     minimax_h3_mode = _normalize_minimax_h3_mode(minimax_h3_mode)
-    reference_manifest = _normalize_minimax_h3_reference_manifest(reference_manifest)
+    reference_manifest = _strip_grounding_role_annotations(
+        _normalize_minimax_h3_reference_manifest(reference_manifest)
+    )
     requested_medium = _minimax_h3_requested_visual_medium(user_prompt)
     style_locks = _minimax_h3_requested_style_locks(user_prompt)
+    configured_shot_count = _normalize_minimax_h3_shot_count(minimax_h3_shot_count)
+    requested_shot_count = _minimax_h3_effective_shot_count(user_prompt, configured_shot_count)
+    shot_count_source = (
+        "target_profile"
+        if configured_shot_count != "auto"
+        else "user_prompt"
+        if requested_shot_count
+        else "model_auto"
+    )
+    dialogue_mode = _normalize_minimax_h3_dialogue_mode(minimax_h3_dialogue_mode)
+    dialogue_line_count = _normalize_minimax_h3_dialogue_line_count(minimax_h3_dialogue_line_count)
+    dialogue_guidance = _minimax_h3_dialogue_guidance_text(minimax_h3_dialogue_guidance)
+    dialogue_instruction = _minimax_h3_dialogue_instruction(
+        dialogue_mode,
+        dialogue_line_count,
+        dialogue_guidance,
+        minimax_h3_mode,
+    )
+    expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+        minimax_h3_expected_subject_count
+    )
+    subject_count_instruction = _minimax_h3_subject_count_instruction(
+        expected_subject_count
+    )
+    timeline_bound_instruction = _minimax_h3_timeline_bound_instruction(
+        requested_shot_count,
+        duration_seconds,
+    )
     corrections: list[str] = []
     if requested_medium and minimax_h3_mode == "ref2va":
         corrections.append(
@@ -3987,8 +7137,44 @@ def _build_minimax_h3_refinement_prompt(
     if style_locks:
         style_location = "in the style opening before [Shot 1]" if minimax_h3_mode == "ref2va" else "near the start of Shot 1"
         corrections.append(f"Copy these exact style phrases {style_location}: {'; '.join(style_locks)}.")
-    if "minimax_h3_requested_shot_count_mismatch" in reasons:
-        corrections.append(f"Use exactly {_minimax_h3_requested_shot_count(user_prompt)} consecutively numbered shots.")
+    if configured_shot_count != "auto":
+        corrections.append(_minimax_h3_shot_count_instruction(configured_shot_count))
+    elif requested_shot_count:
+        corrections.append(f"Use exactly {requested_shot_count} consecutively numbered shots.")
+    if timeline_bound_instruction:
+        corrections.append(timeline_bound_instruction)
+    corrections.append(dialogue_instruction)
+    if minimax_h3_mode == "ref2va":
+        corrections.append(subject_count_instruction)
+    if "minimax_h3_dialogue_count_mismatch" in reasons:
+        corrections.append(
+            f"The rewritten shot timeline must contain exactly {dialogue_line_count} complete <d>[Language] ...</d> blocks. "
+            + (
+                "Place them within the existing shot count and repeat the speaking <Subject N> with its stable (Sx) cue in the same shot before every block."
+                if minimax_h3_mode == "ref2va"
+                else "Place them within the existing shot count and give every block a stable (Sx) speaker cue in the same shot before it."
+            )
+        )
+    if "minimax_h3_dialogue_forbidden" in reasons:
+        corrections.append("Remove all dialogue tags and intelligible spoken, narrated, voiceover, conversational, or sung words.")
+    if any(
+        reason in reasons
+        for reason in (
+            "minimax_h3_dialogue_outside_timeline",
+            "minimax_h3_dialogue_tags_invalid",
+            "minimax_h3_dialogue_speaker_invalid",
+        )
+    ):
+        corrections.append(
+            (
+                "Keep every complete dialogue block inside the shot timeline. In Ref2VA, write the speaking semantic label and stable ID together as "
+                "'<Subject N> (Sx)' in the same shot before every <d>[Language] spoken words</d> block; repeat that pair for every line, keep the mapping "
+                "one-to-one, and never use a bare (Sx) after multiple Subject tags. Never place dialogue in analysis, soundscape, or music sections."
+                if minimax_h3_mode == "ref2va"
+                else "Keep every complete dialogue block inside the shot timeline, with a stable (Sx) cue in the same shot before "
+                "<d>[Language] spoken words</d>; never place dialogue in analysis, soundscape, or music sections."
+            )
+        )
     if "minimax_h3_shot_camera_unspecified" in reasons:
         corrections.append("Give every shot a concrete camera move or an explicit locked/static hold, not only an angle or shot size.")
     if "minimax_h3_requested_final_hold_missing" in reasons:
@@ -4012,6 +7198,12 @@ def _build_minimax_h3_refinement_prompt(
             "Shot 1 must begin exactly with '[Shot 1]' and no timestamp. Never write start-end ranges. Begin every later shot exactly "
             "with one start instant: '[Shot N] At MM:SS.mmm, the camera cuts to ...'; put camera motion after that cut phrase."
         )
+    if "minimax_h3_cut_timestamp_out_of_range" in reasons:
+        end_label = _minimax_h3_timestamp_label(duration_seconds)
+        corrections.append(
+            f"For this exact runtime, every later cut start must be strictly earlier than {end_label}. {end_label} is the exclusive video end, "
+            "not a valid start for the last shot. Replan the cut starts so the final shot has meaningful dwell time for its complete action, sound, and dialogue."
+        )
     if "minimax_h3_battle_result_missing" in reasons:
         corrections.append(
             "Repair the battle causality: establish both opponents and their screen positions; every attack must name attacker, target, "
@@ -4028,6 +7220,16 @@ def _build_minimax_h3_refinement_prompt(
         corrections.append(
             "Rebuild overall_soundscape from the final visible timeline after rewriting it. Delete any fire blast, gunshot, explosion, or "
             "other event sound whose visible cause no longer exists; keep requested ambience and synchronized action sounds only."
+        )
+    if "minimax_h3_non_diegetic_music_invalid" in reasons:
+        corrections.append(
+            "Replace the malformed '/A' music sentinel with exactly 'N/A' when no audience-only score is present, or with complete "
+            "instrumentation, tempo/rhythm, and dynamic-development prose when music is requested."
+        )
+    if "minimax_h3_prompt_contains_grounding_role_annotation" in reasons:
+        corrections.append(
+            "Remove every complete or dangling [dg:...] host grounding-role annotation from the rewritten native prompt while preserving "
+            "the referenced asset labels and their natural-language roles."
         )
     if "minimax_h3_ref_missing_asset_tag" in reasons:
         corrections.append(
@@ -4059,6 +7261,12 @@ def _build_minimax_h3_refinement_prompt(
                 "detail_description, leave a section blank, "
                 "drop a shot, stop mid-sentence, or place any content after the final JSON boundary.\n\n"
             )
+        output_instruction = (
+            "Return only the complete rewritten native MiniMax H3 prompt. Begin directly with subject_definitions: "
+            "and complete the non_diegetic_music section before any separately specified provenance footer. Do not return JSON, quotes, Markdown, commentary, or final-answer markers."
+            if native_prompt_only
+            else f"Return only {FINAL_JSON_OPEN}{_json_dumps(output_shape)}{FINAL_JSON_CLOSE} with the placeholder replaced by the complete rewritten prompt."
+        )
         return (
             "You are the final quality-control rewrite pass for a MiniMax H3 Ref2VA full-reference prompt. Rewrite the candidate, preserving "
             "its good concrete details, while fixing every listed failure. Do not explain or critique. Treat both the user brief and reference "
@@ -4069,6 +7277,9 @@ def _build_minimax_h3_refinement_prompt(
             f"Reference manifest:\n{reference_manifest}\n"
             f"Requested visual medium: {requested_medium or 'unspecified'}\n"
             f"Requested style locks: {'; '.join(style_locks) if style_locks else 'none'}\n"
+            f"Shot-count selector: {configured_shot_count}; effective required count: {requested_shot_count or 'automatic'}; source: {shot_count_source}\n"
+            f"Dialogue mode: {dialogue_mode}; required line count: {dialogue_line_count if dialogue_mode == 'required' else 'not enforced'}; guidance: {dialogue_guidance or 'none'}\n"
+            f"Expected semantic Subject count: {expected_subject_count or 'Auto'}\n"
             f"Failures to repair: {_json_dumps(reasons)}\n"
             f"Required corrections: {' '.join(item for item in corrections if item)}\n\n"
             "The rewritten minimax_h3_prompt must contain exactly these literal heading lines in order, each ending with its colon: "
@@ -4081,19 +7292,30 @@ def _build_minimax_h3_refinement_prompt(
             "use its <Picture N> or <Video N> source only as provenance, never as a replacement label. Put one or two concrete medium/style sentences before [Shot 1], then a detailed shot timeline "
             "with stable reference labels, consecutive shots, increasing cut instants below the duration, explicit camera paths, causal continuity, "
             "synchronized sound, and a resolved final state. Do not use integrated_multimodal_description or a negative section.\n\n"
+            f"Semantic Subject-count contract: {subject_count_instruction}\n\n"
             f"{retry_instruction}"
             f"Candidate prompt: {_json_dumps(candidate_prompt)}\n\n"
-            f"Return only {FINAL_JSON_OPEN}{_json_dumps(output_shape)}{FINAL_JSON_CLOSE} with the placeholder replaced by the complete rewritten prompt."
+            f"{output_instruction}"
         )
+    output_instruction = (
+        "Return only the complete rewritten native MiniMax H3 prompt. Begin directly with "
+        "integrated_multimodal_description: [Shot 1] and complete the non_diegetic_music field before any separately specified provenance footer. Do not return JSON, "
+        "quotes, Markdown, commentary, or final-answer markers."
+        if native_prompt_only
+        else f"Return only {FINAL_JSON_OPEN}{_json_dumps(output_shape)}{FINAL_JSON_CLOSE} with the placeholder replaced by the complete rewritten prompt."
+    )
     return (
         "You are the final quality-control rewrite pass for a MiniMax H3 T2VA prompt. Rewrite the candidate, preserving its good concrete "
-        "details, while fixing every listed failure. Do not explain or critique. Do not add dialogue, visible text, subjects, or cuts that the "
-        "brief does not request. Treat the user brief as binding.\n\n"
+        "details, while fixing every listed failure. Do not explain or critique. Follow the Target Profile dialogue contract exactly; do not add "
+        "visible text or subjects that the brief does not request. Add only the cuts required by the brief or Target Profile shot-count control. "
+        "Treat both as binding.\n\n"
         f"User brief: {user_prompt.strip()}\n"
         f"Exact duration: {duration_seconds:.3f} seconds\n"
         f"Audio mode: {_normalize_audio_mode(audio_mode)}\n"
         f"Requested visual medium: {requested_medium or 'unspecified'}\n"
         f"Requested style locks: {'; '.join(style_locks) if style_locks else 'none'}\n"
+        f"Shot-count selector: {configured_shot_count}; effective required count: {requested_shot_count or 'automatic'}; source: {shot_count_source}\n"
+        f"Dialogue mode: {dialogue_mode}; required line count: {dialogue_line_count if dialogue_mode == 'required' else 'not enforced'}; guidance: {dialogue_guidance or 'none'}\n"
         f"Failures to repair: {_json_dumps(reasons)}\n"
         f"Required corrections: {' '.join(item for item in corrections if item)}\n\n"
         "The rewritten minimax_h3_prompt must contain only integrated_multimodal_description, overall_soundscape, and non_diegetic_music in "
@@ -4102,7 +7324,7 @@ def _build_minimax_h3_refinement_prompt(
         "the exact duration. Keep stable subject labels, designs, props, and screen geography. Put event sounds beside their visible causes. "
         "End with 'The final frame holds on ...' followed by a resolved, observable subject state and camera composition.\n\n"
         f"Candidate prompt: {_json_dumps(candidate_prompt)}\n\n"
-        f"Return only {FINAL_JSON_OPEN}{_json_dumps(output_shape)}{FINAL_JSON_CLOSE} with the placeholder replaced by the complete rewritten prompt."
+        f"{output_instruction}"
     )
 
 
@@ -4126,16 +7348,66 @@ def _build_model_prompt(
     thinking_mode: str = "off",
     minimax_h3_mode: str = "",
     minimax_h3_reference_manifest: str = "",
+    minimax_h3_shot_count: str = "auto",
+    native_h3_output: bool = False,
+    minimax_h3_dialogue_mode: str = "auto",
+    minimax_h3_dialogue_line_count: int = 2,
+    minimax_h3_dialogue_guidance: str = "",
+    ltx_generation_mode: str = "auto",
 ) -> str:
+    prompt_media_metadata = copy.deepcopy(media_metadata)
+    if "minimax_h3_reference_manifest" in prompt_media_metadata:
+        prompt_media_metadata["minimax_h3_reference_manifest"] = (
+            _strip_grounding_role_annotations(
+                str(prompt_media_metadata["minimax_h3_reference_manifest"])
+            )
+        )
+    if isinstance(prompt_media_metadata.get("image_roles"), list):
+        prompt_media_metadata["image_roles"] = [
+            _strip_grounding_role_annotations(str(role))
+            for role in prompt_media_metadata["image_roles"]
+        ]
     target_profile = _normalize_target_profile(target_profile)
     minimax_h3_mode = _normalize_minimax_h3_mode(
         minimax_h3_mode or str(media_metadata.get("minimax_h3_mode", "t2va"))
     )
-    minimax_h3_reference_manifest = _normalize_minimax_h3_reference_manifest(
-        minimax_h3_reference_manifest or str(media_metadata.get("minimax_h3_reference_manifest", ""))
+    minimax_h3_reference_manifest = _strip_grounding_role_annotations(
+        _normalize_minimax_h3_reference_manifest(
+            minimax_h3_reference_manifest
+            or str(media_metadata.get("minimax_h3_reference_manifest", ""))
+        )
     )
     minimax_h3_reference_definitions = _minimax_h3_reference_definitions(minimax_h3_reference_manifest)
     minimax_h3_reference_tags = [tag for tag, _description in minimax_h3_reference_definitions]
+    minimax_h3_expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+        media_metadata.get("minimax_h3_expected_subject_count", 0)
+    )
+    minimax_h3_subject_count_instruction = _minimax_h3_subject_count_instruction(
+        minimax_h3_expected_subject_count
+    )
+    minimax_h3_shot_count = _normalize_minimax_h3_shot_count(minimax_h3_shot_count)
+    minimax_h3_effective_shot_count = _minimax_h3_effective_shot_count(user_prompt, minimax_h3_shot_count)
+    if minimax_h3_shot_count != "auto":
+        minimax_h3_generation_shot_instruction = _minimax_h3_shot_count_instruction(minimax_h3_shot_count)
+    elif minimax_h3_effective_shot_count:
+        minimax_h3_generation_shot_instruction = (
+            f"Use exactly {minimax_h3_effective_shot_count} consecutively numbered shots as requested in the user brief."
+        )
+    else:
+        minimax_h3_generation_shot_instruction = _minimax_h3_shot_count_instruction("auto")
+    minimax_h3_dialogue_mode = _normalize_minimax_h3_dialogue_mode(minimax_h3_dialogue_mode)
+    minimax_h3_dialogue_line_count = _normalize_minimax_h3_dialogue_line_count(
+        minimax_h3_dialogue_line_count
+    )
+    minimax_h3_dialogue_guidance = _minimax_h3_dialogue_guidance_text(
+        minimax_h3_dialogue_guidance
+    )
+    minimax_h3_generation_dialogue_instruction = _minimax_h3_dialogue_instruction(
+        minimax_h3_dialogue_mode,
+        minimax_h3_dialogue_line_count,
+        minimax_h3_dialogue_guidance,
+        minimax_h3_mode,
+    )
     audio_mode = _normalize_audio_mode(audio_mode)
     audio_guidance = _audio_guidance_text(audio_guidance)
     audio_instruction = _audio_instruction(audio_mode, audio_guidance, target_profile)
@@ -4168,8 +7440,14 @@ def _build_model_prompt(
         creative_strength,
         negative_prompt_mode,
         negative_prompt_guidance,
+        ltx_generation_mode,
+        user_prompt,
     )
     minimax_h3_duration = _minimax_h3_duration_seconds(media_metadata, target_duration_seconds, user_prompt)
+    minimax_h3_timeline_bound_instruction = _minimax_h3_timeline_bound_instruction(
+        minimax_h3_effective_shot_count,
+        minimax_h3_duration,
+    )
     minimax_h3_requested_medium = _minimax_h3_requested_visual_medium(user_prompt)
     minimax_h3_medium_instruction = _minimax_h3_visual_medium_instruction(minimax_h3_requested_medium)
     minimax_h3_style_locks = _minimax_h3_requested_style_locks(user_prompt)
@@ -4186,11 +7464,27 @@ def _build_model_prompt(
         )
     if target_profile == "minimax_h3":
         controls["minimax_h3_mode"] = minimax_h3_mode
+        controls["minimax_h3_shot_count"] = minimax_h3_shot_count
+        controls["minimax_h3_effective_shot_count"] = minimax_h3_effective_shot_count
+        controls["minimax_h3_shot_count_source"] = (
+            "target_profile"
+            if minimax_h3_shot_count != "auto"
+            else "user_prompt"
+            if minimax_h3_effective_shot_count
+            else "model_auto"
+        )
+        controls["minimax_h3_dialogue_mode"] = minimax_h3_dialogue_mode
+        controls["minimax_h3_dialogue_line_count"] = minimax_h3_dialogue_line_count
+        controls["minimax_h3_dialogue_guidance"] = minimax_h3_dialogue_guidance
         controls["minimax_h3_planning_duration_seconds"] = round(minimax_h3_duration, 3)
         controls["minimax_h3_duration_advisory"] = _minimax_h3_duration_advisory(minimax_h3_duration)
         if minimax_h3_mode == "ref2va":
             controls["minimax_h3_reference_manifest"] = minimax_h3_reference_manifest
             controls["minimax_h3_reference_tags"] = minimax_h3_reference_tags
+            controls["minimax_h3_expected_subject_count"] = minimax_h3_expected_subject_count
+            controls["minimax_h3_expected_subject_count_source"] = (
+                "h3_reference_context" if minimax_h3_expected_subject_count else "auto"
+            )
             controls["minimax_h3_reference_manifest_reasons"] = _minimax_h3_reference_manifest_validation_reasons(
                 minimax_h3_reference_manifest
             )
@@ -4200,13 +7494,26 @@ def _build_model_prompt(
         if minimax_h3_style_locks:
             controls["minimax_h3_requested_style_locks"] = minimax_h3_style_locks
     creativity_instruction = _creativity_instruction(creativity_mode, creative_strength)
+    if target_profile == "ltx":
+        effective_ltx_mode = str(controls.get("ltx_generation_mode_effective", "text_to_video"))
+        creativity_instruction = _ltx_creativity_instruction(
+            creativity_mode,
+            creative_strength,
+            effective_ltx_mode,
+        )
     if target_profile == "minimax_h3":
         creativity_instruction = (
             f"{creativity_instruction} For MiniMax H3, every added detail must be visibly or audibly realizable inside the selected duration. "
-            "Do not add dialogue, singing, visible text, logos, extra subjects, or extra cuts unless requested. "
-            f"{minimax_h3_medium_instruction} {minimax_h3_style_instruction}"
+            "Follow the Target Profile dialogue contract; do not add singing, visible text, logos, or extra subjects unless requested. "
+            "Add only the cuts required by the brief or Target Profile shot-count control. "
+            f"{minimax_h3_generation_dialogue_instruction} {minimax_h3_medium_instruction} {minimax_h3_style_instruction}"
         )
-    structure_anchor = _target_structure_anchor(target_profile, ideogram_json_output, minimax_h3_mode)
+    structure_anchor = _target_structure_anchor(
+        target_profile,
+        ideogram_json_output,
+        minimax_h3_mode,
+        str(controls.get("ltx_generation_mode_effective", "text_to_video")),
+    )
     media_grounding_mode = _media_grounding_mode(media_metadata)
     media_grounding_instruction = _media_grounding_instruction(media_metadata)
     ideogram_shape: Any
@@ -4246,16 +7553,22 @@ def _build_model_prompt(
         ideogram_shape = "Return an empty string for LTX target profile."
     elif target_profile == "minimax_h3":
         ideogram_shape = "Return an empty string for MiniMax H3 target profile."
+    ltx_mode_effective = str(controls.get("ltx_generation_mode_effective", "text_to_video"))
+    ltx_mode_contract = ltx25_compiler_contract(
+        ltx_mode_effective,
+        controls.get("ltx_planning_duration_seconds", 5.0),
+        controls.get("ltx_complexity_limits"),
+    )
     ltx_shape: Any = (
-        "Final LTX positive prompt only. Single continuous natural-English paragraph, usually 80-180 words. "
-        "Start directly with style if useful, then the action. Use active present/progressive tense, chronological flow, literal visible/audible detail, subject appearance, setting, motion, lighting, and camera behavior. "
+        "Final LTX-2.5 positive prompt only. "
+        f"{ltx_mode_contract} "
         "If image_identity_video_control synthesis is active, describe the reference-image subject performing the video action/control structure; the image controls identity and appearance, including face, hair, body type, wardrobe, accessories, styling, and distinguishing visual traits, while the video controls pose, depth, canny/edge layout, blocking, motion, timing, composition, camera choreography, and scene geometry. "
         "When this synthesis mode is active, do not copy the control-video subject's clothing, hair, face, body type, accessories, or styling unless explicitly requested, and do not let the person in the control video override the identity or appearance from the reference image. "
-        "If the user brief is short, expand it into a complete video prompt with subject, background environment, lighting, camera framing, lens/focus, pacing, and concrete action beats. "
-        "When image/video evidence is supplied, preserve source time of day, ambient brightness, visible light sources, shadows, contrast, exposure, overexposed or blown highlights, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, dynamic range, and camera angle exactly. "
+        "If the user brief is short, complete only the visible and audible detail needed by the resolved generation mode and its duration budget. "
+        "When still-image evidence is supplied, preserve source time of day, ambient brightness, visible light sources, shadows, contrast, exposure, overexposed or blown highlights, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, dynamic range, and camera angle exactly at each anchored instant. A still anchor fixes that instant, not camera immobility afterward. "
         "When video evidence is supplied, extract camera choreography before finalizing: first-frame shot size and angle, camera height and support, subject-camera relationship, movement type and direction, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, focus behavior, lens/depth changes, foreground-background parallax, and final frame. Preserve the opening framing, any visible camera movement or stable hold over time, and the closing framing inside the same paragraph. If the camera performs a compound move such as zooming out while rotating 180 degrees and following the subject across a room, describe it as one continuous camera-subject relationship with start and end framing. If the camera is mostly static, say that rather than inventing a zoom, pan, reveal, exit, or wider pull-back. "
-        "If input is vague, add concrete cinematic details without adding unrequested characters. Mention camera movement only if requested or evident from supplied media. "
-        "If speech is requested, preserve exact quoted words; otherwise do not invent dialogue. If audio is enabled, weave concrete sound into the timeline beside the action. "
+        "If input is vague, add concrete production detail without adding unrequested characters, cuts, locations, or action beats. For LTX I2V or FLF, a non-faithful creativity mode may author mode-appropriate camera choreography even when a still frame contains no temporal camera evidence, unless the user or verified evidence explicitly requires a locked/static camera. Start from every anchored camera geometry exactly, keep the path physically continuous, and let compatible simultaneous or sequential camera-motion phases form one start-to-end path rather than treating them as separate shots or cuts. "
+        "If speech, narration, voiceover, or singing is requested, identify the speaker or off-screen narrator and delivery, including language or accent when relevant, and preserve any user-supplied wording verbatim. Put only the exact intelligible words intended to be heard inside balanced straight double quotation marks, escape those quotes correctly in JSON, and keep terminal punctuation immediately before the closing quote with no intervening whitespace. Keep acting, camera, action, and sound direction outside the quotes so LTX cannot interpret that prose as additional speech. For off-screen voiceover, explicitly say that visible subjects do not speak. For an exact single off-screen voiceover, describe every requested closing visual beat before the final voiceover attribution, then make the exact quoted words the final non-whitespace characters of the entire prompt. Never append a speech-stop sentence, camera or action direction, sound-design note, or any other prose after that final closing quotation mark. Otherwise do not invent dialogue. If audio is enabled, weave concrete sound into the timeline beside the action. "
         "No headings, timestamps, JSON, Markdown, shot labels unless requested, non-visual senses, or phrases like 'The scene opens with'."
     )
     if target_profile == "ideogram4":
@@ -4277,6 +7590,7 @@ def _build_model_prompt(
             "reusable visible content, not an attachment slot; cite the <Picture N> or <Video N> that supplies each part of its identity, appearance, "
             "motion, environment, or style. Once visible content has a <Subject N> label, use that exact Subject label in every shot where it appears; "
             "the source asset tag may accompany its first appearance as provenance but must never replace the Subject label. Define a standalone <Picture N> only when the image itself is a concrete composition or storyboard anchor. "
+            f"Subject-count contract: {minimax_h3_subject_count_instruction} "
             "Define a standalone <Video N> for whole-video editing, continuation, camera, cut, rhythm, or temporal-structure roles. Define every "
             "<Audio N> that is copied or referenced, and bind a voice reference to its <Subject N> (Sx) when it belongs to a visible speaker. "
             "For this local Ref2VA path, a Picture used only for identity, wardrobe, environment, or style is a semantic reference, not a guaranteed "
@@ -4290,12 +7604,14 @@ def _build_model_prompt(
             "In detailed_description, first establish the immutable rendering medium and requested visual style in one or two natural-English sentences "
             "before [Shot 1]. Then write a normally 350-500-word shot-by-shot playback description for generation tasks, scaling video edits to source "
             "complexity. Shot 1 has no timestamp. Every later cut begins [Shot N] At MM:SS.mmm, followed by a natural-English cut phrase, with "
-            "consecutive labels and strictly increasing cut instants below the selected duration; never use time ranges. Insert each reference label at "
+            "consecutive labels and strictly increasing cut instants below the selected duration; never use time ranges. "
+            f"{minimax_h3_generation_shot_instruction} {minimax_h3_timeline_bound_instruction} Insert each reference label at "
             "its first clear appearance and wherever its declared role takes effect. At first appearance, concretely restate each important referenced "
             "subject's visible identity, position, action, lighting, and interaction rather than relying on the analysis sections as a plot summary. "
             "Silently track stable subject identity, design, wardrobe, props, screen geography, causal state changes, and final state across cuts. Give every "
-            "shot a concrete camera path or an explicit locked/static hold. Preserve exact requested dialogue in <d>[Language] ...</d> with stable (Sx) "
-            "speakers; cite <Audio N> only where its copy/reference relationship becomes audible. Put synchronized actions and sounds beside their visible causes. "
+            "shot a concrete camera path or an explicit locked/static hold. "
+            f"{minimax_h3_generation_dialogue_instruction} Cite <Audio N> only where its copy/reference relationship becomes audible. "
+            "Put synchronized actions and sounds beside their visible causes. "
             "overall_soundscape summarizes ambience and physical sounds without repeating dialogue or audience-only music; non_diegetic_music specifies "
             "audience-only instrumentation, tempo, and dynamic development. Cite an <Audio N> in the matching audio section when that layer is copied or "
             "referenced. Use N/A for an absent layer. End on a resolved, observable final subject state and composition. Do not emit Markdown, extra headings, "
@@ -4309,8 +7625,8 @@ def _build_model_prompt(
             "Shot 1 has no timestamp. Later shots must be consecutive and begin "
             "[Shot N] At MM:SS.mmm, followed by 'the camera cuts to' or another official natural-English cut phrase; default to hard cuts, and use a "
             "cross-dissolve, fade, or wipe only when the user explicitly requests that effect. Use strictly increasing cut instants below "
-            "the selected duration, never time ranges. Convert user-supplied ranges into cut instants and resolve overlaps chronologically. Use the fewest shots "
-            "that fully express the request, and scale action/dialogue density to the available time, including "
+            "the selected duration, never time ranges. Convert user-supplied ranges into cut instants and resolve overlaps chronologically. "
+            f"{minimax_h3_generation_shot_instruction} {minimax_h3_timeline_bound_instruction} Scale action/dialogue density to the available time, including "
             "user-selected durations longer than 15 seconds without shortening or clamping them. Treat the user brief as a binding directing specification, "
             "not a loose theme list. Silently make a continuity ledger before writing: immutable rendering medium; exact subject names or stable labels; each "
             "subject's type, silhouette, face, colors, markings, wardrobe, and props; initial spatial relationship; location state; causal state after every beat; "
@@ -4322,7 +7638,7 @@ def _build_model_prompt(
             "Embed one coherent camera path per shot using zoom, push or pull, pan or truck, tilt or pedestal, arc, tracking, static hold, shake, POV, or roll, "
             "including direction, speed, and amplitude when meaningful. Shot size, angle, or the word handheld alone is not a camera path. Use a cut only when it "
             "reveals genuinely new subject, space, state, viewpoint, or time. "
-            "Preserve exact user dialogue with stable speaker IDs such as (S1) and tags such as <d>[English] Exact words.</d>; do not invent dialogue. For "
+            f"{minimax_h3_generation_dialogue_instruction} For "
             "voiceover, use 'says in an off-screen voiceover' and state that the corresponding on-screen lips remain closed. Use <scenetrans> only when speech "
             "continues across a cut and <cutoff> only for deliberate truncation at the end. "
             "Put synchronized dialogue, diegetic music, and every event-specific sound immediately beside its visible cause inside the integrated timeline; "
@@ -4337,27 +7653,186 @@ def _build_model_prompt(
             "plot-summary filler, overlapping ranges, legacy Hailuo Director bracket commands, or explanations. Before returning, self-check that every requested "
             "subject, action, camera beat, sound beat, exclusion, dialogue line, and visible text item is represented once in the correct timeline position."
         )
-    contract = {
-        "ltx_prompt": ltx_shape,
-        "ideogram_prompt": ideogram_shape,
-        "minimax_h3_prompt": minimax_h3_shape,
-        "negative_prompt": "Return an empty string for minimax_h3; otherwise follow the requested negative prompt mode.",
-        "scene_segments": []
-        if target_profile == "minimax_h3"
-        else [
-            {
-                "index": 0,
-                "duration_seconds": 0,
-                "prompt": "Optional final segment prompt text, not instructions.",
+    if target_profile == "minimax_h3" and native_h3_output:
+        verified_ledger = (
+            prompt_media_metadata.get("verified_grounding_ledger")
+            if isinstance(prompt_media_metadata.get("verified_grounding_ledger"), dict)
+            else {}
+        )
+        structural_metadata = {
+            key: value
+            for key, value in prompt_media_metadata.items()
+            if key
+            not in {
+                "verified_grounding_ledger",
+                "warnings",
+                "grounding_report",
+                "grounding_guard",
             }
-        ],
-        "metadata": {
-            "observations": ["Concise visual/video facts used to build prompts."],
-            "target_profile": target_profile,
-            "audio_mode": audio_mode,
-            "controls": controls,
-        },
+        }
+        content_policy = re.sub(
+            r"\s*Return only valid JSON with ltx_prompt, ideogram_prompt, minimax_h3_prompt, negative_prompt, scene_segments, and metadata\.\s*$",
+            "",
+            master_prompt.strip(),
+            flags=re.IGNORECASE,
+        ).strip()
+        native_contract = str(minimax_h3_shape).replace(
+            "The JSON string", "The native prompt"
+        )
+        opening_anchor = (
+            "subject_definitions:"
+            if minimax_h3_mode == "ref2va"
+            else "integrated_multimodal_description: [Shot 1]"
+        )
+        evidence_report_id = str(
+            prompt_media_metadata.get("grounding_evidence_report_id", "")
+        )
+        available_fact_ids = list(
+            _eligible_grounding_fact_assets(verified_ledger)
+        )
+        timeline_final_block = (
+            "TIMELINE — FINAL PREWRITE CHECK:\n"
+            f"- {minimax_h3_timeline_bound_instruction}\n"
+            "- Write and verify the complete cut-start schedule before drafting camera, action, sound, or dialogue prose.\n\n"
+            if minimax_h3_timeline_bound_instruction
+            else ""
+        )
+        required_dialogue_final_block = ""
+        if minimax_h3_dialogue_mode == "required":
+            dialogue_example = (
+                "A locked medium shot holds on <Subject 1> (S1) as they look up and say with quiet awe: <d>[English] The clouds are moving.</d> Their lips close."
+                if minimax_h3_mode == "ref2va"
+                else "A locked medium shot holds (S1) as they look up and say with quiet awe: <d>[English] The clouds are moving.</d> Their lips close."
+            )
+            ref2va_speaker_check = (
+                "- Ref2VA rule: repeat the speaking '<Subject N> (Sx)' pair in the same shot before every line, including later lines by the same speaker. "
+                "Keep Subject-to-Speaker IDs one-to-one; never use a bare (Sx) after multiple Subject tags.\n"
+                if minimax_h3_mode == "ref2va"
+                else ""
+            )
+            required_dialogue_final_block = (
+                "REQUIRED DIALOGUE — FINAL PREWRITE CHECK:\n"
+                f"- Plan exactly {minimax_h3_dialogue_line_count} on-screen spoken line"
+                f"{'s' if minimax_h3_dialogue_line_count != 1 else ''} before spending words on decorative camera coverage.\n"
+                f"- Dialogue direction: {minimax_h3_dialogue_guidance or 'concise speech that advances the requested action or character intent.'}\n"
+                f"- Use this complete pattern inside existing chronological shots: {dialogue_example} The camera phrase, action, delivery, and words may change, but the camera phrase may not be omitted and the tag bytes stay literal.\n"
+                f"{ref2va_speaker_check}"
+                "- (S1) stays outside <d>; [English] begins each block; </d> ends it. Never use <d>[S1], quoted speech without tags, "
+                "or stage direction text inside a dialogue block.\n"
+                f"- Before returning, count literal <d>={minimax_h3_dialogue_line_count}, literal </d>={minimax_h3_dialogue_line_count}, "
+                f"and complete <d>[Language] words</d> blocks={minimax_h3_dialogue_line_count}. Reserve enough uninterrupted shot time for every line; "
+                "do not create extra cuts merely to place speech. A dialogue line supplements its shot; it never replaces that shot's explicit camera path or locked/static hold.\n\n"
+            )
+        return (
+            "You are the strict MiniMax H3 Director compiler. Convert a host-verified visual evidence ledger plus the "
+            "user's creative brief into one generator-ready native MiniMax H3 prompt. The evidence ledger is the sole "
+            "authority for what the supplied references visibly contain. Requested future action, staging, sound, and "
+            "creative additions may come from the user brief, but never present an invented source attribute as an "
+            "observed reference fact.\n\n"
+            "OUTPUT CONTRACT (overrides every JSON or packet-format instruction elsewhere in the supplied policy): Return "
+            "the native MiniMax H3 prompt followed by the two exact provenance lines specified below. Do not return JSON, "
+            f"a quoted string, Markdown, reasoning, commentary, or final-answer markers. The first non-whitespace text must be exactly {opening_anchor}.\n\n"
+            "CONTENT POLICY (its content rules are binding; any output-format language inside it is not):\n"
+            f"{content_policy}\n\n"
+            f"NATIVE H3 CONTRACT:\n{native_contract}\n\n"
+            "GROUNDING RULES:\n"
+            "- Use only high- or medium-confidence observed_facts from the verified ledger as claims about reference pixels.\n"
+            "- Preserve the declared asset ordinals and reference roles exactly.\n"
+            "- Do not copy host-only [dg:...] annotations into the prompt.\n"
+            "- Do not mention fact IDs or the evidence report inside the native H3 prompt body.\n"
+            "- If the ledger cannot support a requested reference-specific description, omit that unsupported source claim.\n\n"
+            f"Verified evidence ledger: {_json_dumps(verified_ledger)}\n"
+            f"Reference manifest: {minimax_h3_reference_manifest if minimax_h3_mode == 'ref2va' else 'not used'}\n"
+            f"Structural media context: {_json_dumps(structural_metadata)}\n"
+            f"Target controls: {_json_dumps(controls)}\n"
+            f"Creative direction: {creativity_instruction}\n"
+            f"Audio mode: {audio_mode}\n"
+            f"Audio instruction: {audio_instruction}\n"
+            f"Audio guidance: {audio_guidance or 'none'}\n"
+            f"Negative prompt instruction: {negative_instruction}\n"
+            f"User creative brief: {user_prompt.strip()}\n\n"
+            f"{timeline_final_block}"
+            f"{required_dialogue_final_block}"
+            "After completing non_diegetic_music, write one blank line and then exactly these two final machine lines. "
+            "On the second line, list only the high/medium fact IDs whose reference-derived content the native prompt actually uses; "
+            "the list must be non-empty and must cover every required reference asset:\n"
+            f"GROUNDING_EVIDENCE_REPORT_ID: {evidence_report_id}\n"
+            f"USED_GROUNDING_FACT_IDS: {','.join(available_fact_ids)}\n\n"
+            f"Begin now with {opening_anchor}"
+        )
+
+    contract = {
+        "ltx_prompt": ltx_shape if target_profile == "ltx" else "",
+        "ideogram_prompt": ideogram_shape if target_profile == "ideogram4" else "",
+        "minimax_h3_prompt": minimax_h3_shape if target_profile == "minimax_h3" else "",
+        "negative_prompt": "Return an empty string for minimax_h3; otherwise follow the requested negative prompt mode.",
+        # Segments and runtime/target metadata are host-owned and are rebuilt
+        # after parsing.  Asking the model to echo them made the combined LTX
+        # audit packet exceed a 1,024-token output budget before its JSON closed.
+        "scene_segments": [],
+        "metadata": {},
     }
+    if media_grounding_mode == "verified_ledger":
+        verified_ledger = (
+            media_metadata.get("verified_grounding_ledger")
+            if isinstance(media_metadata.get("verified_grounding_ledger"), dict)
+            else {}
+        )
+        fact_assets_by_id = _eligible_grounding_fact_assets(verified_ledger)
+        available_fact_ids = list(fact_assets_by_id)
+        required_asset_ids = [
+            str(asset_id)
+            for asset_id in media_metadata.get("grounding_required_asset_ids", [])
+            if isinstance(asset_id, str) and asset_id
+        ]
+        seeded_fact_ids: list[str] = []
+        for asset_id in required_asset_ids:
+            matching_fact_id = next(
+                (
+                    fact_id
+                    for fact_id, fact_asset_ids in fact_assets_by_id.items()
+                    if asset_id in fact_asset_ids
+                ),
+                None,
+            )
+            if matching_fact_id and matching_fact_id not in seeded_fact_ids:
+                seeded_fact_ids.append(matching_fact_id)
+        contract["metadata"].update(
+            {
+                "grounding_evidence_report_id": str(
+                    media_metadata.get("grounding_evidence_report_id", "")
+                ),
+                "used_grounding_fact_ids": (
+                    seeded_fact_ids or available_fact_ids[:1] or ["fact-1"]
+                ),
+            }
+        )
+    if GROUNDING_LEDGER_SCHEMA_ID in master_prompt:
+        contract["grounding_ledger"] = {
+            "schema": GROUNDING_LEDGER_SCHEMA_ID,
+            "analysis_status": "grounded | uncertain | refused | transport_error",
+            "observed_facts": [
+                {
+                    "fact_id": "fact-1",
+                    "claim": "One directly visible factual claim.",
+                    "confidence": "high | medium | low",
+                    "categories": ["object"],
+                    "evidence": [
+                        {
+                            "asset_id": "image:1",
+                            "sample_ordinal": 1,
+                            "source_frame_index": 0,
+                            "timecode_seconds": 0.0,
+                        }
+                    ],
+                    "typed_claims": [],
+                }
+            ],
+            "inferred_facts": [],
+            "creative_additions": [],
+            "uncertainties": [],
+            "grounding_failure_reasons": [],
+        }
     if target_profile == "ideogram4":
         profile_rules = (
             "- Ideogram JSON must follow its caption schema: top-level high_level_description, style_description, compositional_deconstruction; compositional_deconstruction contains background then elements; elements use type=obj/text and desc/text keys; no unknown layout/aspect_ratio keys inside the caption.\n"
@@ -4371,6 +7846,7 @@ def _build_model_prompt(
             "- Use duration as pacing guidance. Never clamp the selected or explicitly written duration to 15 seconds; the locally exposed frame count is user-controlled, while the model's published trained range remains an advisory. Every cut instant must fit the actual planning duration.\n"
             "- Treat the reference manifest as an exact asset-role contract. Asset ordinals are one-based per type. Never invent, drop, renumber, merge, or cross-wire <Picture N>, <Video N>, or <Audio N> labels.\n"
             "- Use <Subject N> for semantic visible content and use asset labels for provenance or whole-asset roles. An image that only supplies identity or style belongs inside a Subject definition; do not falsely call it a first/last-frame lock.\n"
+            f"- Semantic Subject-count contract: {minimax_h3_subject_count_instruction}\n"
             "- Every defined <Subject N> must appear by that exact tag in retention_analysis and in the shot timeline. A source asset tag may accompany the Subject at first appearance, but it never replaces the Subject tag.\n"
             "- Return exactly subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, and non_diegetic_music in that order, separated by one blank line. End every literal heading line with its colon: subject_definitions:, summary:, retention_analysis:, detailed_description:, overall_soundscape:, non_diegetic_music:.\n"
             "- Use only official summary task types and fixed retention markers. Explain exact preservation, transfer, copy, or reference behavior for each independently defined item.\n"
@@ -4394,34 +7870,71 @@ def _build_model_prompt(
             "- For visual_only audio mode, set both overall_soundscape and non_diegetic_music to N/A and do not add dialogue, singing, ambience, Foley, or music.\n"
         )
     else:
-        profile_rules = (
-            "- Respect the selected negative prompt mode.\n"
-            "- If media_synthesis_mode is image_identity_video_control, the reference image controls subject identity and appearance: face, hair, body type, wardrobe, accessories, styling, and distinguishing visual traits. The video controls pose, depth, canny/edge layout, composition, motion, timing, camera choreography, blocking, and scene geometry. The LTX prompt must describe the reference-image subject performing the video action/control structure.\n"
-            "- In image_identity_video_control, do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling into the LTX prompt unless the user explicitly asks for those video-subject traits. If the image subject and video subject differ, replace the video subject appearance with the reference-image appearance.\n"
-            "- For LTX with source video evidence, perform camera-choreography extraction before finalizing: first-frame framing, shot size, camera height/angle, camera support or stability, subject-camera relationship, movement type and direction, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, focus behavior, lens/depth changes, parallax, and final frame.\n"
-            "- Preserve complex visible camera moves as continuous relationships, not generic labels. For example, if the source zooms out while rotating 180 degrees and tracking the actress to the other side of the room, say plainly where the camera starts, how it moves relative to her, and where it settles.\n"
-            "- Preserve the clip chronologically by keeping the opening framing, any visible camera motion or stable hold, and the closing framing. If the source does not visibly zoom, pan, reveal, pull back, widen, rotate, orbit, or stage a new action beat, do not invent one.\n"
-        )
+        effective_ltx_mode = str(controls.get("ltx_generation_mode_effective", "text_to_video"))
+        if effective_ltx_mode == "legacy_video":
+            profile_rules = (
+                "- Respect the selected negative prompt mode.\n"
+                "- This is the backward-compatible LTX source-video path. If media_synthesis_mode is image_identity_video_control, the reference image controls subject identity and appearance: face, hair, body type, wardrobe, accessories, styling, and distinguishing visual traits. The video controls pose, depth, canny/edge layout, composition, motion, timing, camera choreography, blocking, and scene geometry.\n"
+                "- In image_identity_video_control, do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling unless the user explicitly asks for those video-subject traits. If the image subject and video subject differ, replace the video subject appearance with the reference-image appearance.\n"
+                "- Perform camera-choreography extraction before finalizing: first-frame framing, shot size, camera height/angle, camera support or stability, camera-subject relationship, movement type and direction, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, focus behavior, lens/depth changes, parallax, and final frame.\n"
+                "- Preserve complex visible camera moves as continuous relationships, not generic labels. For example, if the source zooms out while rotating 180 degrees and tracking the actress to the other side of the room, say plainly where the camera starts, how it moves relative to her, and where it settles.\n"
+                "- Preserve the clip chronologically by keeping the opening framing, any visible camera motion or stable hold, and the closing framing. If the source does not visibly zoom, pan, reveal, pull back, widen, rotate, orbit, or stage a new action beat, do not invent one.\n"
+            )
+        elif effective_ltx_mode == "image_to_video":
+            profile_rules = (
+                "- Respect the selected negative prompt mode.\n"
+                "- Sentence one must accurately ground the connected first-frame image: subject identity and count, appearance, environment, time of day, lighting, composition, shot scale, viewpoint, and opening camera geometry. A still frame does not establish a temporal static or moving camera state.\n"
+                "- Continue from that exact frame in one physically plausible take. Do not use a cut, montage, teleport, abrupt reframe, contradictory location or lighting, or an unseen extra actor required to execute the main action.\n"
+                "- Use the LTX-2.5 duration limits in Target controls; prefer one achievable subject action and one physically continuous camera path with a concrete end state. That path may contain compatible simultaneous or sequential camera-motion phases and may be assertive, fast, or compound when the selected creativity mode and strength call for it. Do not collapse non-faithful modes into a locked shot, slow zoom, or generic pan merely because the input is a still image.\n"
+            )
+        elif effective_ltx_mode == "first_last_frame":
+            profile_rules = (
+                "- Respect the selected negative prompt mode.\n"
+                "- Ground the connected first frame first, preserve stable subject correspondences, then describe one continuous causal bridge that ends in the connected last frame's exact subjects, environment, lighting, composition, shot scale, and viewpoint.\n"
+                "- Do not use a cut, montage, teleport, identity swap, discontinuous lighting change, or camera move that cannot physically join the two anchors.\n"
+                "- Use the LTX-2.5 duration limits in Target controls and remove incompatible action beats until the transition is achievable. The bridge may still use assertive, fast, or compound continuous camera choreography when the selected creativity mode and strength call for it; the endpoints constrain the path but do not require an inert transition.\n"
+            )
+        else:
+            profile_rules = (
+                "- Respect the selected negative prompt mode.\n"
+                "- This is unconditioned LTX-2.5 text-to-video. Establish concrete visible subjects, setting, lighting, composition, shot scale, viewpoint, and camera state from the brief without claiming to preserve a nonexistent first frame.\n"
+                "- Use only the cuts and action beats allowed by the duration limits in Target controls. Every shot must restate its shot scale, camera motion or static hold, and viewpoint.\n"
+                "- Prefer a single coherent shot when the brief does not require a meaningful cut.\n"
+            )
+    model_facing_controls = dict(controls)
+    if target_profile == "ltx" and isinstance(controls.get("ltx_complexity_limits"), dict):
+        # Keep the duration-scaled motion-phase value for host diagnostics and
+        # compatibility, but do not show that advisory integer to Director.
+        # The language model repeatedly interpreted it as a hard one-move cap.
+        model_facing_limits = dict(controls["ltx_complexity_limits"])
+        model_facing_limits.pop("recommended_camera_motion_phases", None)
+        model_facing_controls["ltx_complexity_limits"] = model_facing_limits
+    dialogue_output_rule = (
+        f"- MiniMax H3 dialogue contract: {minimax_h3_generation_dialogue_instruction}\n"
+        if target_profile == "minimax_h3"
+        else "- Do not invent dialogue unless the user asked for speech, talking, singing, or conversation.\n"
+    )
     return (
         f"{master_prompt.strip()}\n\n"
         "Return the final answer as JSON matching this shape:\n"
         f"{_json_dumps(contract)}\n\n"
         "Critical output rules:\n"
-        "- Prompt fields must be ready to paste directly into LTX-2.3, Ideogram4, or MiniMax H3.\n"
+        "- Prompt fields must be ready to paste directly into LTX-2.5, Ideogram4, or MiniMax H3.\n"
         "- Interpret User raw prompt as the creative brief for the target output, even when it is only a subject, moment, style, or rough idea. Supply the missing generator-prompt details yourself.\n"
         "- Only write the selected target profile. For ltx, return ideogram_prompt and minimax_h3_prompt as empty strings. For ideogram4, return ltx_prompt and minimax_h3_prompt as empty strings and scene_segments as an empty list. For minimax_h3, return ltx_prompt, ideogram_prompt, and negative_prompt as empty strings and scene_segments as an empty list.\n"
         "- Do not put writing instructions, schema explanations, or adapter instructions inside any prompt field.\n"
         f"- Final response boundary: start the final answer with {FINAL_JSON_OPEN}, write one valid JSON object, close with {FINAL_JSON_CLOSE}, and write nothing after the closing marker.\n"
         "- Apply creative direction by adding specific visual details, not by adding meta commentary about creativity.\n"
-        "- Do not invent dialogue unless the user asked for speech, talking, singing, or conversation.\n"
+        f"{dialogue_output_rule}"
         f"{profile_rules}\n"
         "- Preserve source lighting and time of day as non-negotiable visual identity when media or visual_description is supplied. If the source is night, the final prompt must repeatedly and concretely say nighttime/after dark, visible artificial light sources, deep shadows, and no daylight/sunlit/blue-sky conditions unless those are visibly present.\n"
         "- Preserve source camera/capture language as non-negotiable visual identity when media or visual_description is supplied. Use concrete industry terms when visible or strongly implied: overexposed highlights, clipped whites, underexposed shadows, direct flash, bloom, halation, shallow depth of field, soft focus, lens blur, bokeh, motion blur, focal length impression, wide-angle distortion, telephoto compression, high ISO grain/noise, white balance, high contrast, low dynamic range, and camera angle.\n"
         "- If Media grounding mode is metadata_only, do not claim to see or describe the supplied image/video pixels. Dimensions, frame counts, and sample indices are not visual evidence.\n"
         "- If Media grounding mode is visual_description, treat the visual_description as the only visual evidence and make the final prompt specific to it.\n"
         "- If Media grounding mode is pixels, ground observations in the attached pixels.\n\n"
+        "- If Media grounding mode is verified_ledger, use only host-validated observed_facts as visual source evidence, cite the fact IDs used in metadata.used_grounding_fact_ids, and record metadata.grounding_evidence_report_id. No pixels are attached in this compiler mode.\n\n"
         f"Target profile: {target_profile}\n"
-        f"Target controls: {_json_dumps(controls)}\n"
+        f"Target controls: {_json_dumps(model_facing_controls)}\n"
         f"MiniMax H3 reference manifest: {minimax_h3_reference_manifest if minimax_h3_mode == 'ref2va' else 'not used'}\n"
         f"Media grounding mode: {media_grounding_mode}\n"
         f"Media grounding instruction: {media_grounding_instruction}\n"
@@ -4434,7 +7947,7 @@ def _build_model_prompt(
         f"Negative prompt mode: {negative_prompt_mode}\n"
         f"Negative prompt instruction: {negative_instruction}\n"
         f"Negative prompt guidance: {negative_prompt_guidance or 'none'}\n"
-        f"Media metadata: {_json_dumps(media_metadata)}\n"
+        f"Media metadata: {_json_dumps(prompt_media_metadata)}\n"
         f"User raw prompt: {user_prompt.strip()}\n"
         f"Final structure anchor: {structure_anchor}\n"
         f"Final response boundary: {FINAL_JSON_OPEN} JSON_OBJECT {FINAL_JSON_CLOSE}"
@@ -4498,7 +8011,12 @@ def _template_packet(
         negative_prompt_mode,
         negative_prompt_guidance,
     )
-    art_direction = _creative_art_direction_phrase(creativity_mode, creative_strength)
+    art_direction = _creative_art_direction_phrase(
+        creativity_mode,
+        creative_strength,
+        target_profile,
+        str(controls.get("ltx_generation_mode_effective", "text_to_video")),
+    )
     effective_duration = _effective_duration_seconds(media_metadata, target_duration_seconds) or duration_seconds
     if target_profile == "minimax_h3":
         h3_duration = _minimax_h3_duration_seconds(media_metadata, target_duration_seconds, user_prompt)
@@ -4765,6 +8283,110 @@ def _packet_from_plain_text_output(
     return template
 
 
+def _strict_native_minimax_h3_prompt(
+    raw_output: str,
+    minimax_h3_mode: str,
+) -> tuple[str, str, list[str], list[str]]:
+    """Extract only a native H3 prompt, without inventing packet structure.
+
+    Native model output may carry the runtime's final-answer markers, which are
+    transport metadata. Everything inside the payload remains model-authored and
+    must begin with the target's first native heading. JSON, Markdown, quoted
+    strings, conversational prefixes, and trailing final markers are rejected.
+    """
+
+    text = str(raw_output or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    repairs: list[str] = []
+    if not text:
+        return "", "", [], repairs
+
+    anchored_thinking_patterns = (
+        re.compile(r"\A<think>.*?</think>\s*", flags=re.IGNORECASE | re.DOTALL),
+        re.compile(
+            r"\A<\|thought\|>.*?<\|end_thought\|>\s*",
+            flags=re.IGNORECASE | re.DOTALL,
+        ),
+    )
+    consumed = True
+    while consumed:
+        consumed = False
+        for pattern in anchored_thinking_patterns:
+            match = pattern.match(text)
+            if match:
+                text = text[match.end() :].lstrip()
+                repairs.append("removed_anchored_native_thinking_wrapper")
+                consumed = True
+                break
+
+    lowered = text.lower()
+    matching_open = next(
+        (marker for marker in FINAL_JSON_OPEN_MARKERS if lowered.startswith(marker.lower())),
+        None,
+    )
+    if matching_open is not None:
+        matching_close = next(
+            (marker for marker in FINAL_JSON_CLOSE_MARKERS if lowered.endswith(marker.lower())),
+            None,
+        )
+        if matching_close is None:
+            return "", "", [], repairs
+        text = text[len(matching_open) : len(text) - len(matching_close)].strip()
+        repairs.append("removed_native_final_answer_wrapper")
+
+    if (
+        not text
+        or "```" in text
+        or re.search(r"</?think\b|<\|[^>\n]+\|>", text, flags=re.IGNORECASE)
+    ):
+        return "", "", [], repairs
+    if text[0] in {'{', '[', '"', "'", '`'}:
+        return "", "", [], repairs
+
+    lines = text.splitlines()
+    if len(lines) < 4 or lines[-3].strip():
+        return "", "", [], repairs
+    report_prefix = "GROUNDING_EVIDENCE_REPORT_ID:"
+    facts_prefix = "USED_GROUNDING_FACT_IDS:"
+    if not lines[-2].startswith(report_prefix) or not lines[-1].startswith(facts_prefix):
+        return "", "", [], repairs
+    evidence_report_id = lines[-2][len(report_prefix) :].strip()
+    fact_text = lines[-1][len(facts_prefix) :].strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", evidence_report_id):
+        return "", "", [], repairs
+    used_fact_ids = [item.strip() for item in fact_text.split(",")]
+    if (
+        not used_fact_ids
+        or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", item)
+            for item in used_fact_ids
+        )
+        or len(set(used_fact_ids)) != len(used_fact_ids)
+    ):
+        return "", "", [], repairs
+    text = "\n".join(lines[:-3]).rstrip()
+
+    mode = _normalize_minimax_h3_mode(minimax_h3_mode)
+    opening_pattern = (
+        r"\Asubject[_ ]definitions\s*:?\s*(?:\n|$)"
+        if mode == "ref2va"
+        else r"\Aintegrated_multimodal_description\s*:\s*\[Shot\s+1\]"
+    )
+    if not re.match(opening_pattern, text, flags=re.IGNORECASE):
+        return "", "", [], repairs
+    return (
+        _sanitize_structured_prompt_text(
+            text,
+            "",
+            0,
+            strip_thinking=False,
+            strip_markdown=False,
+        ),
+        evidence_report_id,
+        used_fact_ids,
+        repairs,
+    )
+
+
 def repair_or_salvage_prompt_packet(
     raw_output: str,
     fallback_context: GemmaContext | str | None,
@@ -4772,14 +8394,93 @@ def repair_or_salvage_prompt_packet(
     max_output_chars: int = 8000,
     creativity_mode: str = "editorial",
     creative_strength: float = 0.6,
+    deterministic_transport_repair: bool = False,
+    native_h3_output: bool = False,
 ) -> tuple[dict[str, Any], bool, str]:
     context = fallback_context if isinstance(fallback_context, GemmaContext) else _gemma_context_from_media(str(fallback_context or ""))
     target = _target_profile_config_to_dict(target_config)
     media_metadata = context.media_metadata.copy()
     duration = _safe_float(media_metadata.get("duration_seconds"), 0.0)
-    parsed = _extract_json_object(raw_output)
+    transport_repairs: list[str] = []
+    model_output_json_parse_valid = False
+    if native_h3_output and target["target_profile"] == "minimax_h3":
+        (
+            native_h3_prompt,
+            declared_evidence_report_id,
+            declared_used_fact_ids,
+            transport_repairs,
+        ) = _strict_native_minimax_h3_prompt(raw_output, target["minimax_h3_mode"])
+        parsed = None
+        if native_h3_prompt:
+            parsed = _template_packet(
+                context.user_prompt,
+                target["target_profile"],
+                media_metadata,
+                duration,
+                target["audio_mode"],
+                target["audio_guidance"],
+                target["target_duration_seconds"],
+                target["ltx_style"],
+                target["ideogram_aspect_ratio"],
+                target["ideogram_render_style"],
+                target["ideogram_exact_text"],
+                target["ideogram_json_output"],
+                creativity_mode,
+                creative_strength,
+                target["negative_prompt_mode"],
+                target["negative_prompt_guidance"],
+            )
+            parsed["minimax_h3_prompt"] = native_h3_prompt
+            packet_metadata = (
+                parsed.get("metadata") if isinstance(parsed.get("metadata"), dict) else {}
+            )
+            for key in (
+                "fallback_reason",
+                "ready_for_generation",
+                "blocked_reasons",
+            ):
+                packet_metadata.pop(key, None)
+            verified_ledger = (
+                media_metadata.get("verified_grounding_ledger")
+                if isinstance(media_metadata.get("verified_grounding_ledger"), dict)
+                else {}
+            )
+            grounding_basis_fact_ids = list(
+                _eligible_grounding_fact_assets(verified_ledger)
+            )
+            packet_metadata.update(
+                {
+                    "compiler_output_contract": "native_minimax_h3_prompt_with_provenance/1",
+                    "compiler_output_contract_parse_valid": True,
+                    "compiler_packet_structure_source": "host",
+                    "compiler_provenance_source": "model_declared_native_footer",
+                    "grounding_evidence_report_id": declared_evidence_report_id,
+                    "used_grounding_fact_ids": declared_used_fact_ids,
+                    "compiler_grounding_basis_fact_ids": grounding_basis_fact_ids,
+                }
+            )
+            parsed["metadata"] = packet_metadata
+    elif deterministic_transport_repair:
+        parsed, transport_repairs, model_output_json_parse_valid = (
+            _deterministically_repaired_prompt_packet_json(raw_output)
+        )
+    else:
+        parsed = _extract_json_object(raw_output)
+        model_output_json_parse_valid = parsed is not None
     if parsed is not None:
+        host_structural_repairs: list[str] = []
         if target["target_profile"] == "minimax_h3":
+            for field_name, default_value in (
+                ("ltx_prompt", ""),
+                ("ideogram_prompt", ""),
+                ("negative_prompt", ""),
+                ("scene_segments", []),
+            ):
+                if field_name not in parsed:
+                    parsed[field_name] = copy.deepcopy(default_value)
+                    host_structural_repairs.append(
+                        f"completed_inactive_packet_field:{field_name}"
+                    )
             h3_mode = target["minimax_h3_mode"]
             reference_manifest = _normalize_minimax_h3_reference_manifest(
                 str(media_metadata.get("minimax_h3_reference_manifest", ""))
@@ -4788,7 +8489,14 @@ def repair_or_salvage_prompt_packet(
                 str(parsed.get("minimax_h3_prompt", "") or ""),
                 h3_mode,
             )
+            ref2va_contract_delimiter_repairs: list[str] = []
             if h3_mode == "ref2va":
+                (
+                    normalized_h3_prompt,
+                    ref2va_contract_delimiter_repairs,
+                ) = _repair_minimax_h3_ref2va_contract_delimiters(
+                    normalized_h3_prompt
+                )
                 normalized_h3_prompt = _repair_minimax_h3_ref2va_structure(
                     normalized_h3_prompt,
                     context.user_prompt,
@@ -4799,6 +8507,12 @@ def repair_or_salvage_prompt_packet(
                         context.user_prompt,
                     ),
                 )
+            normalized_h3_prompt, dialogue_transport_repairs = (
+                _repair_minimax_h3_dialogue_transport(
+                    normalized_h3_prompt,
+                    h3_mode,
+                )
+            )
             medium_locked_h3_prompt = _apply_minimax_h3_visual_medium_lock(
                 normalized_h3_prompt,
                 context.user_prompt,
@@ -4819,6 +8533,10 @@ def repair_or_salvage_prompt_packet(
             parsed["metadata"]["minimax_h3_mode"] = h3_mode
             if h3_mode == "ref2va":
                 parsed["metadata"]["minimax_h3_reference_tags"] = _minimax_h3_reference_tags(reference_manifest)
+                if ref2va_contract_delimiter_repairs:
+                    parsed["metadata"][
+                        "minimax_h3_ref2va_contract_delimiter_repairs"
+                    ] = list(ref2va_contract_delimiter_repairs)
             if medium_locked_h3_prompt != normalized_h3_prompt:
                 if not isinstance(parsed.get("metadata"), dict):
                     parsed["metadata"] = {}
@@ -4831,6 +8549,28 @@ def repair_or_salvage_prompt_packet(
                 if not isinstance(parsed.get("metadata"), dict):
                     parsed["metadata"] = {}
                 parsed["metadata"]["minimax_h3_sound_fidelity_repaired"] = True
+            if dialogue_transport_repairs:
+                parsed["metadata"]["minimax_h3_dialogue_transport_repairs"] = list(
+                    dialogue_transport_repairs
+                )
+        if deterministic_transport_repair:
+            if not isinstance(parsed.get("metadata"), dict):
+                parsed["metadata"] = {}
+            parsed["metadata"]["model_output_json_parse_valid"] = bool(
+                model_output_json_parse_valid
+            )
+            parsed["metadata"]["deterministic_transport_repair"] = bool(
+                transport_repairs
+            )
+            parsed["metadata"]["deterministic_transport_repairs"] = list(
+                transport_repairs
+            )
+            if host_structural_repairs:
+                parsed["metadata"]["host_structural_repairs"] = host_structural_repairs
+        if native_h3_output:
+            parsed["metadata"]["native_prompt_transport_repairs"] = list(
+                transport_repairs
+            )
         return parsed, True, ""
     salvaged = _packet_from_plain_text_output(
         raw_output,
@@ -4942,6 +8682,28 @@ def _packet_to_prompt_outputs(
             packet.setdefault("metadata", {})["visual_grounding_warning"] = (
                 "Generic media-description output was replaced because the active backend cannot inspect pixels."
             )
+        ltx_prompt, voiceover_boundary_report = _repair_ltx_exact_voiceover_boundary(
+            ltx_prompt,
+            target["audio_guidance"],
+            int(max_output_chars),
+            audio_mode=target["audio_mode"],
+            request_text=context.user_prompt,
+        )
+        packet["ltx_prompt"] = ltx_prompt
+        upstream_voiceover_report = packet_metadata.get("ltx_exact_voiceover_boundary")
+        if (
+            isinstance(upstream_voiceover_report, dict)
+            and upstream_voiceover_report.get("applied") is True
+            and voiceover_boundary_report.get("status") == "already_terminal"
+        ):
+            voiceover_boundary_report = copy.deepcopy(upstream_voiceover_report)
+            voiceover_boundary_report["verified_at_splitter"] = True
+        packet_metadata["ltx_exact_voiceover_boundary"] = voiceover_boundary_report
+        if voiceover_boundary_report.get("applied"):
+            # Model-authored segments still contain the unsafe pre-repair order.
+            # Rebuild them below from the repaired prompt instead of leaking it
+            # through the Director-string compatibility outputs.
+            packet["scene_segments"] = []
     ideogram_value = packet.get("ideogram_prompt", "")
     if not ideogram_value and {"high_level_description", "compositional_deconstruction"}.issubset(packet.keys()):
         ideogram_value = packet
@@ -4998,6 +8760,34 @@ def _packet_to_prompt_outputs(
             str(media_metadata.get("minimax_h3_reference_manifest", ""))
         )
         packet_metadata["minimax_h3_mode"] = h3_mode
+        expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+            media_metadata.get("minimax_h3_expected_subject_count", 0)
+        )
+        if h3_mode == "ref2va":
+            packet_metadata["minimax_h3_expected_subject_count"] = expected_subject_count
+            packet_metadata["minimax_h3_subject_count_contract_scope"] = (
+                "semantic_subject_definition_labels"
+            )
+        configured_shot_count = target["minimax_h3_shot_count"]
+        effective_shot_count = _minimax_h3_effective_shot_count(context.user_prompt, configured_shot_count)
+        packet_metadata["minimax_h3_shot_count"] = configured_shot_count
+        packet_metadata["minimax_h3_effective_shot_count"] = effective_shot_count
+        packet_metadata["minimax_h3_shot_count_source"] = (
+            "target_profile"
+            if configured_shot_count != "auto"
+            else "user_prompt"
+            if effective_shot_count
+            else "model_auto"
+        )
+        dialogue_mode = target["minimax_h3_dialogue_mode"]
+        dialogue_line_count = target["minimax_h3_dialogue_line_count"]
+        packet_metadata["minimax_h3_dialogue_mode"] = dialogue_mode
+        packet_metadata["minimax_h3_dialogue_line_count"] = dialogue_line_count
+        packet_metadata["minimax_h3_dialogue_contract_scope"] = (
+            "structural_presence_count_markup"
+        )
+        if target["minimax_h3_dialogue_guidance"]:
+            packet_metadata["minimax_h3_dialogue_guidance"] = target["minimax_h3_dialogue_guidance"]
         if h3_mode == "ref2va":
             packet_metadata["minimax_h3_reference_tags"] = _minimax_h3_reference_tags(reference_manifest)
         requested_medium = _minimax_h3_requested_visual_medium(context.user_prompt)
@@ -5010,7 +8800,14 @@ def _packet_to_prompt_outputs(
             str(packet.get("minimax_h3_prompt", "") or ""),
             h3_mode,
         )
+        ref2va_contract_delimiter_repairs: list[str] = []
         if h3_mode == "ref2va":
+            (
+                normalized_h3_prompt,
+                ref2va_contract_delimiter_repairs,
+            ) = _repair_minimax_h3_ref2va_contract_delimiters(
+                normalized_h3_prompt
+            )
             normalized_h3_prompt = _repair_minimax_h3_ref2va_structure(
                 normalized_h3_prompt,
                 context.user_prompt,
@@ -5021,6 +8818,23 @@ def _packet_to_prompt_outputs(
                     context.user_prompt,
                 ),
             )
+        normalized_h3_prompt, dialogue_transport_repairs = (
+            _repair_minimax_h3_dialogue_transport(
+                normalized_h3_prompt,
+                h3_mode,
+            )
+        )
+        if dialogue_transport_repairs:
+            existing_repairs = packet_metadata.get("minimax_h3_dialogue_transport_repairs")
+            merged_repairs = list(existing_repairs) if isinstance(existing_repairs, list) else []
+            for repair in dialogue_transport_repairs:
+                if repair not in merged_repairs:
+                    merged_repairs.append(repair)
+            packet_metadata["minimax_h3_dialogue_transport_repairs"] = merged_repairs
+        if ref2va_contract_delimiter_repairs:
+            packet_metadata[
+                "minimax_h3_ref2va_contract_delimiter_repairs"
+            ] = list(ref2va_contract_delimiter_repairs)
         medium_locked_h3_prompt = _apply_minimax_h3_visual_medium_lock(
             normalized_h3_prompt,
             context.user_prompt,
@@ -5042,6 +8856,45 @@ def _packet_to_prompt_outputs(
             packet_metadata["minimax_h3_style_locks_injected"] = True
         if packet["minimax_h3_prompt"] != style_locked_h3_prompt:
             packet_metadata["minimax_h3_sound_fidelity_repaired"] = True
+        dialogue_reasons = _minimax_h3_prompt_validation_reasons(
+            packet["minimax_h3_prompt"],
+            _minimax_h3_duration_seconds(
+                media_metadata,
+                target["target_duration_seconds"],
+                context.user_prompt,
+            ),
+            context.user_prompt,
+            target["audio_mode"],
+            int(max_output_chars),
+            h3_mode,
+            reference_manifest,
+            target["minimax_h3_shot_count"],
+            dialogue_mode,
+            dialogue_line_count,
+            target["minimax_h3_dialogue_guidance"],
+            expected_subject_count,
+        )
+        actual_dialogue_line_count = _minimax_h3_dialogue_block_count(
+            packet["minimax_h3_prompt"]
+        )
+        packet_metadata["minimax_h3_dialogue_actual_line_count"] = actual_dialogue_line_count
+        packet_metadata["minimax_h3_dialogue_contract_satisfied"] = not any(
+            reason in _MINIMAX_H3_DIALOGUE_LOCAL_REASONS
+            or reason == "minimax_h3_dialogue_audio_mode_conflict"
+            for reason in dialogue_reasons
+        )
+        packet_metadata["minimax_h3_dialogue_diagnostics"] = (
+            _minimax_h3_dialogue_diagnostics(packet["minimax_h3_prompt"], h3_mode)
+        )
+        if h3_mode == "ref2va":
+            actual_subject_count = _minimax_h3_ref2va_subject_count(
+                packet["minimax_h3_prompt"]
+            )
+            packet_metadata["minimax_h3_actual_subject_count"] = actual_subject_count
+            packet_metadata["minimax_h3_subject_count_contract_satisfied"] = bool(
+                expected_subject_count <= 0
+                or actual_subject_count == expected_subject_count
+            )
         minimax_h3_prompt = _sanitize_structured_prompt_text(
             packet["minimax_h3_prompt"],
             "",
@@ -5076,11 +8929,18 @@ def _packet_to_prompt_outputs(
     )
     packet_metadata["ready_for_generation"] = bool(ready_for_generation)
     packet_metadata["blocked_reasons"] = blocked_reasons
-    packet_metadata["claim_verification_passed"] = not any(
-        reason.startswith("metadata_only_")
-        or reason.startswith("visual_description_contradiction")
-        or reason.startswith("minimax_h3_")
-        for reason in blocked_reasons
+    guard_blocked, _guard_reasons, _guard_report = _strict_grounding_guard_block(
+        packet_metadata
+    )
+    packet_metadata["claim_verification_passed"] = bool(
+        not guard_blocked
+        and not any(
+            reason.startswith("metadata_only_")
+            or reason.startswith("visual_description_contradiction")
+            or reason.startswith("minimax_h3_")
+            or reason.startswith("ltx_")
+            for reason in blocked_reasons
+        )
     )
     return (
         ltx_prompt,
@@ -5355,7 +9215,11 @@ def _load_modelopt_nvfp4_bridge(config: RuntimeConfig) -> tuple[Any, Any]:
     with init_empty_weights():
         model = DiffusionGemmaForBlockDiffusion(hf_config)
 
-    _replace_and_load_nvfp4_experts(model, hf_config, config.model_path, weight_map, device)
+    bridge_start = time.perf_counter()
+    try:
+        _replace_and_load_nvfp4_experts(model, hf_config, config.model_path, weight_map, device)
+    finally:
+        _director_metric_add("nvfp4_bridge_seconds", time.perf_counter() - bridge_start)
 
     handles: dict[str, Any] = {}
     try:
@@ -5428,9 +9292,12 @@ def _load_transformers_model(config: RuntimeConfig) -> tuple[Any, Any]:
         sort_keys=True,
     )
     if key in _MODEL_CACHE:
+        _director_metric_add("runtime_model_cache_hit_count", 1)
         _dg_log("Using cached Transformers runtime. backend=%s quantization=%s max_memory_gb=%s", config.backend, config.quantization, config.max_memory_gb)
         return _MODEL_CACHE[key]
 
+    cold_load_start = time.perf_counter()
+    _director_metric_add("runtime_model_cold_load_count", 1)
     # Only one in-process DiffusionGemma profile can be resident safely on this
     # workstation. Evict old max_memory/temperature/model profiles before a new
     # load so changing loader settings does not double-allocate VRAM.
@@ -5477,17 +9344,87 @@ def _load_transformers_model(config: RuntimeConfig) -> tuple[Any, Any]:
     except Exception:
         _release_transformers_runtime()
         raise
+    finally:
+        _director_metric_add("model_load_seconds", time.perf_counter() - cold_load_start)
 
 
 def _transformers_messages_and_processor_kwargs(
     prompt: str,
     media_context: MediaContext | None,
+    visual_first: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     content: list[dict[str, Any]] = []
     pil_images = _image_batch_to_pil(media_context.images if isinstance(media_context, MediaContext) else None)
     media_metadata = media_context.metadata if isinstance(media_context, MediaContext) else {}
     source = media_metadata.get("source", "none") if isinstance(media_metadata, dict) else "none"
     processor_kwargs: dict[str, Any] = {}
+    if visual_first and pil_images:
+        # Guarded calls keep every visual item ahead of the final instructions.
+        # The host-generated registry embedded in ``prompt`` remains the source
+        # of truth for asset ordinals and roles.
+        if _is_minimax_h3_reference_context(media_metadata):
+            picture_count = int(
+                max(0.0, _safe_float(media_metadata.get("minimax_h3_reference_image_batch_count"), 0.0))
+            )
+            picture_count = min(picture_count, len(pil_images))
+            for image in pil_images:
+                content.append({"type": "image", "image": image})
+            content.append(
+                {
+                    "type": "text",
+                    "text": (
+                        f"The first {picture_count} image(s) are ordered H3 <Picture N> evidence and the remaining "
+                        "images are ordered sampled <Video 1> frames. "
+                        + _sampled_video_frame_sequence_intro(media_metadata, len(pil_images))
+                    ),
+                }
+            )
+        elif _ltx25_conditioning_frame_intro(media_metadata):
+            for image in pil_images:
+                content.append({"type": "image", "image": image})
+            content.append(
+                {"type": "text", "text": _ltx25_conditioning_frame_intro(media_metadata)}
+            )
+        elif source in {"video", "image+video"}:
+            transport = str(media_metadata.get("transformers_video_transport", _video_transport_mode()))
+            if _is_image_identity_video_control(media_metadata):
+                transport = "sampled_frame_images"
+            if transport == "video_tokens":
+                content.append({"type": "video", "video": pil_images})
+                duration = (
+                    _safe_float(media_metadata.get("duration_seconds"), 0.0)
+                    if isinstance(media_metadata, dict)
+                    else 0.0
+                )
+                effective_fps = (
+                    len(pil_images) / duration
+                    if duration > 0
+                    else _safe_float(media_metadata.get("sample_fps"), 1.0)
+                )
+                processor_kwargs["videos_kwargs"] = {
+                    "num_frames": max(1, len(pil_images)),
+                    "video_metadata": {
+                        "total_num_frames": len(pil_images),
+                        "fps": max(0.001, effective_fps),
+                        "width": int(media_metadata.get("width", 0) or 0) or None,
+                        "height": int(media_metadata.get("height", 0) or 0) or None,
+                        "duration": duration or None,
+                    },
+                }
+            else:
+                for image in pil_images:
+                    content.append({"type": "image", "image": image})
+                content.append(
+                    {
+                        "type": "text",
+                        "text": _sampled_video_frame_sequence_intro(media_metadata, len(pil_images)),
+                    }
+                )
+        else:
+            for image in pil_images:
+                content.append({"type": "image", "image": image})
+        content.append({"type": "text", "text": prompt})
+        return [{"role": "user", "content": content}], processor_kwargs
     if pil_images and _is_minimax_h3_reference_context(media_metadata):
         picture_count = int(max(0.0, _safe_float(media_metadata.get("minimax_h3_reference_image_batch_count"), 0.0)))
         picture_count = min(picture_count, len(pil_images))
@@ -5505,6 +9442,16 @@ def _transformers_messages_and_processor_kwargs(
             for image in video_images:
                 content.append({"type": "image", "image": image})
             content.append({"type": "text", "text": "End of sampled <Video 1> analysis frames."})
+        content.append({"type": "text", "text": prompt})
+        return [{"role": "user", "content": content}], processor_kwargs
+    if pil_images and _ltx25_conditioning_frame_intro(media_metadata):
+        intro = _ltx25_conditioning_frame_intro(media_metadata)
+        roles = list(media_metadata.get("ltx_frame_roles", [])) if isinstance(media_metadata, dict) else []
+        for index, image in enumerate(pil_images):
+            label = roles[index].replace("_", " ").upper() if index < len(roles) else f"FRAME {index + 1}"
+            content.append({"type": "text", "text": f"LTX-2.5 {label} pixel evidence."})
+            content.append({"type": "image", "image": image})
+        content.append({"type": "text", "text": intro})
         content.append({"type": "text", "text": prompt})
         return [{"role": "user", "content": content}], processor_kwargs
     if pil_images and source in {"video", "image+video"}:
@@ -5530,22 +9477,32 @@ def _transformers_messages_and_processor_kwargs(
         else:
             content.append({"type": "text", "text": _sampled_video_frame_sequence_intro(media_metadata, frame_count)})
             if _is_image_identity_video_control(media_metadata):
-                reference_count = int(max(1.0, _safe_float(media_metadata.get("reference_image_count"), 1.0)))
-                reference_count = min(reference_count, frame_count)
+                reference_count = min(_attached_reference_image_count(media_metadata), frame_count)
                 reference_images = pil_images[:reference_count]
                 video_images = pil_images[reference_count:]
-                content.append(
-                    {
-                        "type": "text",
-                        "text": (
-                            "IDENTITY REFERENCE IMAGE(S): use only these image(s) for the output subject's face, hair, "
-                            "body type, wardrobe, accessories, styling, and distinguishing visual traits. These appearance "
-                            "traits override the control-video subject."
-                        ),
-                    }
-                )
-                for image in reference_images:
-                    content.append({"type": "image", "image": image})
+                if reference_images:
+                    content.append(
+                        {
+                            "type": "text",
+                            "text": (
+                                "IDENTITY REFERENCE IMAGE(S): use only these image(s) for the output subject's face, hair, "
+                                "body type, wardrobe, accessories, styling, and distinguishing visual traits. These appearance "
+                                "traits override the control-video subject."
+                            ),
+                        }
+                    )
+                    for image in reference_images:
+                        content.append({"type": "image", "image": image})
+                else:
+                    content.append(
+                        {
+                            "type": "text",
+                            "text": (
+                                "IDENTITY REFERENCE MISSING: no identity-reference pixels were attached. Do not treat any "
+                                "video frame as identity evidence or invent identity and appearance details."
+                            ),
+                        }
+                    )
                 content.append(
                     {
                         "type": "text",
@@ -5558,16 +9515,14 @@ def _transformers_messages_and_processor_kwargs(
                 )
                 for image in video_images:
                     content.append({"type": "image", "image": image})
-                content.append(
-                    {
-                        "type": "text",
-                        "text": (
-                            "End video control frames. The identity reference is not part of the video timeline. The final prompt "
-                            "must describe the reference-image subject, including reference wardrobe and accessories, performing "
-                            "the video motion/control structure."
-                        ),
-                    }
+                end_text = (
+                    "End video control frames. The identity reference is not part of the video timeline. The final prompt "
+                    "must describe the reference-image subject, including reference wardrobe and accessories, performing "
+                    "the video motion/control structure."
+                    if reference_images
+                    else "End video control frames. Identity and appearance remain unverified because no identity-reference pixels were attached."
                 )
+                content.append({"type": "text", "text": end_text})
             else:
                 for image in pil_images:
                     content.append({"type": "image", "image": image})
@@ -5576,6 +9531,137 @@ def _transformers_messages_and_processor_kwargs(
             content.append({"type": "image", "image": image})
     content.append({"type": "text", "text": prompt})
     return [{"role": "user", "content": content}], processor_kwargs
+
+
+def _processor_inputs_have_pixels(inputs: dict[str, Any]) -> bool:
+    return any(
+        value is not None
+        for key, value in inputs.items()
+        if "pixel" in str(key).lower() or "video" in str(key).lower()
+    )
+
+
+class _MultimodalPrefillTimer:
+    """Measure the first encoder call that actually receives pixel tensors."""
+
+    def __init__(self, model: Any, enabled: bool) -> None:
+        self.seconds = 0.0
+        self.measured = False
+        self._started = False
+        self._finished = False
+        self._wall_start = 0.0
+        self._wall_end = 0.0
+        self._start_event = None
+        self._end_event = None
+        self._handles: list[Any] = []
+        if not enabled:
+            return
+        encoder = getattr(getattr(model, "model", None), "encoder", None)
+        if encoder is None:
+            return
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                self._start_event = torch.cuda.Event(enable_timing=True)
+                self._end_event = torch.cuda.Event(enable_timing=True)
+
+            def has_pixels(kwargs: dict[str, Any]) -> bool:
+                return any(
+                    value is not None
+                    for key, value in kwargs.items()
+                    if "pixel" in str(key).lower() or "video" in str(key).lower()
+                )
+
+            def before(_module: Any, _args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+                if self._started or not has_pixels(kwargs):
+                    return
+                self._started = True
+                self._wall_start = time.perf_counter()
+                if self._start_event is not None:
+                    self._start_event.record()
+
+            def after(
+                _module: Any,
+                _args: tuple[Any, ...],
+                kwargs: dict[str, Any],
+                _output: Any,
+            ) -> None:
+                if self._finished or not self._started or not has_pixels(kwargs):
+                    return
+                if self._end_event is not None:
+                    self._end_event.record()
+                self._wall_end = time.perf_counter()
+                self._finished = True
+
+            installed_handles: list[Any] = []
+            try:
+                installed_handles.append(
+                    encoder.register_forward_pre_hook(before, with_kwargs=True)
+                )
+                installed_handles.append(
+                    encoder.register_forward_hook(after, with_kwargs=True)
+                )
+            except Exception:
+                for handle in installed_handles:
+                    try:
+                        handle.remove()
+                    except Exception:
+                        pass
+                raise
+            self._handles = installed_handles
+        except Exception:
+            self._handles = []
+
+    def finish(self) -> tuple[float, bool]:
+        for handle in self._handles:
+            try:
+                handle.remove()
+            except Exception:
+                pass
+        self._handles = []
+        if not self._finished:
+            return 0.0, False
+        if self._start_event is not None and self._end_event is not None:
+            try:
+                self._end_event.synchronize()
+                self.seconds = max(0.0, float(self._start_event.elapsed_time(self._end_event)) / 1000.0)
+                self.measured = True
+                return self.seconds, self.measured
+            except Exception:
+                pass
+        self.seconds = max(0.0, self._wall_end - self._wall_start)
+        self.measured = self.seconds > 0.0
+        return self.seconds, self.measured
+
+
+def _generated_token_count(sequences: Any, input_length: int, processor: Any) -> int:
+    try:
+        generated = sequences[:, max(0, int(input_length)) :]
+        payload = generated.detach().cpu().tolist() if hasattr(generated, "detach") else generated.tolist()
+    except Exception:
+        return 0
+    if payload and not isinstance(payload[0], (list, tuple)):
+        payload = [payload]
+    tokenizer = getattr(processor, "tokenizer", processor)
+    pad_token_id = getattr(tokenizer, "pad_token_id", None)
+    count = 0
+    for row in payload or []:
+        count += sum(1 for token in row if pad_token_id is None or int(token) != int(pad_token_id))
+    return int(count)
+
+
+def _record_generated_output(
+    sequences: Any,
+    input_length: int,
+    processor: Any,
+    decoded_text: str,
+) -> tuple[int, int]:
+    token_count = _generated_token_count(sequences, input_length, processor)
+    character_count = len(str(decoded_text or ""))
+    _director_metric_add("generated_token_count", token_count)
+    _director_metric_add("generated_character_count", character_count)
+    return token_count, character_count
 
 
 def _run_transformers(
@@ -5587,7 +9673,9 @@ def _run_transformers(
 ) -> str:
     run_start = time.perf_counter()
     processor, model = _load_transformers_model(config)
+    media_message_start = time.perf_counter()
     messages, processor_kwargs = _transformers_messages_and_processor_kwargs(prompt, media_context)
+    media_message_seconds = time.perf_counter() - media_message_start
     content = messages[0].get("content", []) if messages else []
     image_count = sum(1 for item in content if isinstance(item, dict) and item.get("type") == "image")
     video_count = sum(1 for item in content if isinstance(item, dict) and item.get("type") == "video")
@@ -5608,8 +9696,10 @@ def _run_transformers(
         add_generation_prompt=True,
         processor_kwargs=processor_kwargs,
     )
+    processor_seconds = time.perf_counter() - processor_start
     input_tokens = int(inputs["input_ids"].shape[-1]) if "input_ids" in inputs else 0
-    _dg_log("Processor inputs ready in %.2fs. input_tokens=%s", time.perf_counter() - processor_start, input_tokens)
+    _dg_log("Processor inputs ready in %.2fs. input_tokens=%s", processor_seconds, input_tokens)
+    transfer_start = time.perf_counter()
     try:
         import torch
 
@@ -5619,6 +9709,11 @@ def _run_transformers(
         }
     except Exception:
         pass
+    input_transfer_seconds = time.perf_counter() - transfer_start
+    _director_metric_add(
+        "media_preprocess_seconds",
+        media_message_seconds + processor_seconds + input_transfer_seconds,
+    )
 
     generate_kwargs: dict[str, Any] = {"max_new_tokens": max_new_tokens}
     denoise_steps = os.environ.get("DG_MAX_DENOISING_STEPS", "").strip()
@@ -5638,31 +9733,475 @@ def _run_transformers(
         with torch.inference_mode():
             return model.generate(**inputs, **generate_kwargs)
 
+    prefill_timer = _MultimodalPrefillTimer(model, _processor_inputs_have_pixels(inputs))
     generate_start = time.perf_counter()
-    generated = _run_blocking_with_progress(
-        "DiffusionGemma generate",
-        do_generate,
-        node_id=node_id,
-        estimated_seconds=max(30.0, min(300.0, 45.0 + (float(max_new_tokens) * 0.12))),
-    )
-    _dg_log("Generation finished in %.2fs.", time.perf_counter() - generate_start)
+    try:
+        generated = _run_blocking_with_progress(
+            "DiffusionGemma generate",
+            do_generate,
+            node_id=node_id,
+            estimated_seconds=max(30.0, min(300.0, 45.0 + (float(max_new_tokens) * 0.12))),
+        )
+    finally:
+        generation_seconds = time.perf_counter() - generate_start
+        prefill_seconds, prefill_measured = prefill_timer.finish()
+        _director_metric_add("generation_seconds", generation_seconds)
+        if prefill_measured:
+            _director_metric_add("multimodal_prefill_seconds", prefill_seconds)
+            _director_metric_set("multimodal_prefill_is_separately_measured", True)
+    _dg_log("Generation finished in %.2fs.", generation_seconds)
     sequences = getattr(generated, "sequences", generated)
     decode_start = time.perf_counter()
+    input_len = inputs["input_ids"].shape[-1] if "input_ids" in inputs else 0
     if hasattr(processor, "batch_decode"):
-        input_len = inputs["input_ids"].shape[-1] if "input_ids" in inputs else 0
         try:
             text = processor.batch_decode(sequences[:, input_len:], skip_special_tokens=True)[0]
         except Exception:
             text = processor.batch_decode(sequences, skip_special_tokens=True)[0]
-        _dg_log("Decode finished in %.2fs. output_chars=%s total_runtime=%.2fs", time.perf_counter() - decode_start, len(text), time.perf_counter() - run_start)
-        return text
-    if hasattr(processor, "decode"):
+    elif hasattr(processor, "decode"):
         text = processor.decode(sequences[0], skip_special_tokens=True)
-        _dg_log("Decode finished in %.2fs. output_chars=%s total_runtime=%.2fs", time.perf_counter() - decode_start, len(text), time.perf_counter() - run_start)
-        return text
-    text = str(sequences)
-    _dg_log("Decode finished in %.2fs. output_chars=%s total_runtime=%.2fs", time.perf_counter() - decode_start, len(text), time.perf_counter() - run_start)
+    else:
+        text = str(sequences)
+    decode_seconds = time.perf_counter() - decode_start
+    generated_tokens, generated_characters = _record_generated_output(
+        sequences,
+        input_len,
+        processor,
+        text,
+    )
+    _director_metric_append_call(
+        {
+            "stage": "director",
+            "max_new_tokens": int(max_new_tokens),
+            "input_token_count": int(input_tokens),
+            "generated_token_count": generated_tokens,
+            "generated_character_count": generated_characters,
+            "media_message_seconds": round(media_message_seconds, 6),
+            "processor_seconds": round(processor_seconds, 6),
+            "input_transfer_seconds": round(input_transfer_seconds, 6),
+            "multimodal_prefill_seconds": round(prefill_seconds, 6),
+            "multimodal_prefill_measured": bool(prefill_measured),
+            "generation_seconds": round(generation_seconds, 6),
+            "decode_seconds": round(decode_seconds, 6),
+            "total_seconds": round(time.perf_counter() - run_start, 6),
+        }
+    )
+    _dg_log("Decode finished in %.2fs. output_chars=%s total_runtime=%.2fs", decode_seconds, len(text), time.perf_counter() - run_start)
     return text
+
+
+def _shape_list(value: Any) -> list[int]:
+    shape = getattr(value, "shape", None)
+    if shape is None:
+        return []
+    try:
+        return [int(item) for item in shape]
+    except Exception:
+        return []
+
+
+def _tensor_count_equal(value: Any, token_id: Any) -> int:
+    if value is None or token_id is None:
+        return 0
+    try:
+        return int((value == int(token_id)).sum().item())
+    except Exception:
+        return 0
+
+
+def _processor_transport_proof(
+    inputs: Any,
+    model: Any,
+    processor: Any,
+    messages: list[dict[str, Any]],
+    asset_registry: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Summarize what the processor actually produced without retaining tensors."""
+
+    registry = asset_registry if isinstance(asset_registry, dict) else {}
+    expected_samples = int(max(0, _safe_float(registry.get("expected_image_count"), 0.0)))
+    content = messages[0].get("content", []) if messages else []
+    content_image_count = sum(
+        1 for item in content if isinstance(item, dict) and item.get("type") == "image"
+    )
+    content_video_count = sum(
+        1 for item in content if isinstance(item, dict) and item.get("type") == "video"
+    )
+    keys = sorted(str(key) for key in inputs.keys()) if hasattr(inputs, "keys") else []
+    tensor_facts: dict[str, dict[str, Any]] = {}
+    media_position_facts: dict[str, dict[str, Any]] = {}
+    observed_samples = 0
+    observed_position_samples = 0
+    processor_pixel_patch_count = 0
+    for key in keys:
+        try:
+            value = inputs[key]
+        except Exception:
+            continue
+        shape = _shape_list(value)
+        if not shape:
+            continue
+        lower = key.lower()
+        if ("image_position" in lower or "video_position" in lower) and len(shape) >= 1:
+            media_position_facts[key] = {
+                "shape": shape,
+                "dtype": str(getattr(value, "dtype", "")),
+            }
+            observed_position_samples += (
+                int(shape[1]) if "video" in lower and len(shape) >= 2 else int(shape[0])
+            )
+        is_pixel_tensor = "pixel" in lower and len(shape) >= 3
+        if not is_pixel_tensor:
+            continue
+        dtype = str(getattr(value, "dtype", ""))
+        tensor_facts[key] = {"shape": shape, "dtype": dtype}
+        if "video" in lower and len(shape) >= 4:
+            observed_samples += int(shape[1])
+            if len(shape) >= 3:
+                processor_pixel_patch_count += int(shape[1]) * int(shape[2])
+        else:
+            observed_samples += int(shape[0])
+            if len(shape) >= 2:
+                processor_pixel_patch_count += int(shape[0]) * int(shape[1])
+
+    input_ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+    model_config = getattr(model, "config", None)
+    image_token_id = getattr(model_config, "image_token_id", None) or getattr(processor, "image_token_id", None)
+    video_token_id = getattr(model_config, "video_token_id", None) or getattr(processor, "video_token_id", None)
+    image_media_tokens = _tensor_count_equal(input_ids, image_token_id)
+    video_media_tokens = _tensor_count_equal(input_ids, video_token_id)
+    effective_visual_token_budget = image_media_tokens + video_media_tokens
+    media_present = expected_samples > 0
+    media_tokens_present = (image_media_tokens + video_media_tokens) > 0
+    media_positions_present = bool(media_position_facts)
+    relevant_token_id_known = bool(
+        (content_video_count and video_token_id is not None)
+        or (content_image_count and image_token_id is not None)
+    )
+    media_token_coverage = bool(
+        (content_video_count and video_media_tokens >= content_video_count)
+        or (content_image_count and image_media_tokens >= content_image_count)
+    )
+    position_counts_match = bool(
+        not media_positions_present or observed_position_samples == expected_samples
+    )
+    token_counts_match = bool(not relevant_token_id_known or media_token_coverage)
+    counts_match = bool(
+        not media_present
+        or (
+            observed_samples == expected_samples
+            and (content_image_count == expected_samples or content_video_count == 1)
+            and (media_tokens_present or media_positions_present)
+            and token_counts_match
+            and position_counts_match
+        )
+    )
+    confirmed = bool(media_present and tensor_facts and counts_match)
+    mismatch_reasons: list[str] = []
+    if media_present and not tensor_facts:
+        mismatch_reasons.append("processor_returned_no_pixel_tensor")
+    if media_present and observed_samples != expected_samples:
+        mismatch_reasons.append(
+            f"processor_sample_count_mismatch:expected={expected_samples}:observed={observed_samples}"
+        )
+    if media_present and content_image_count != expected_samples and content_video_count != 1:
+        mismatch_reasons.append(
+            "chat_template_media_count_mismatch:"
+            f"expected_samples={expected_samples}:images={content_image_count}:videos={content_video_count}"
+        )
+    if media_present and not media_tokens_present and not media_positions_present:
+        mismatch_reasons.append("processor_returned_no_media_tokens_or_position_ids")
+    if media_present and relevant_token_id_known and not media_token_coverage:
+        mismatch_reasons.append(
+            "processor_media_token_coverage_mismatch:"
+            f"images={image_media_tokens}/{content_image_count}:"
+            f"videos={video_media_tokens}/{content_video_count}"
+        )
+    if media_present and media_positions_present and not position_counts_match:
+        mismatch_reasons.append(
+            "processor_position_sample_count_mismatch:"
+            f"expected={expected_samples}:observed={observed_position_samples}"
+        )
+    return {
+        "model_input_keys": keys,
+        "pixel_tensors": tensor_facts,
+        "media_position_tensors": media_position_facts,
+        "expected_sample_count": expected_samples,
+        "processor_observed_sample_count": observed_samples,
+        "processor_observed_position_sample_count": observed_position_samples,
+        "chat_image_placeholder_count": content_image_count,
+        "chat_video_placeholder_count": content_video_count,
+        "image_media_token_count": image_media_tokens,
+        "video_media_token_count": video_media_tokens,
+        "media_token_coverage_confirmed": media_token_coverage,
+        "position_sample_coverage_confirmed": position_counts_match,
+        "effective_visual_token_budget": effective_visual_token_budget,
+        "processor_pixel_patch_count": processor_pixel_patch_count,
+        "pixel_transport_confirmed": confirmed,
+        "not_applicable": not media_present,
+        "mismatch_reasons": mismatch_reasons,
+    }
+
+
+def _guarded_sampling_kwargs(profile: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    normalized = "full_48_diagnostic" if profile == "full_48_diagnostic" else "checkpoint_defaults"
+    from transformers.models.diffusion_gemma.generation_diffusion_gemma import EntropyBoundSamplerConfig
+
+    adaptive_stopping = normalized == "checkpoint_defaults"
+    settings = {
+        "profile": normalized,
+        "max_denoising_steps": 48,
+        "temperature_start": 0.8,
+        "temperature_end": 0.4,
+        "entropy_bound": 0.1,
+        "stability_threshold": 1,
+        "confidence_threshold": 0.005,
+        "adaptive_stopping": adaptive_stopping,
+    }
+    kwargs: dict[str, Any] = {
+        "max_denoising_steps": 48,
+        "t_min": 0.4,
+        "t_max": 0.8,
+        "sampler_config": EntropyBoundSamplerConfig(entropy_bound=0.1),
+        "stability_threshold": 1 if adaptive_stopping else None,
+        "confidence_threshold": 0.005 if adaptive_stopping else None,
+    }
+    return kwargs, settings
+
+
+def _telemetry_integrity_errors(telemetry: Any) -> list[str]:
+    """Detect silent callback/API drift in a supposedly enabled telemetry run."""
+
+    if not isinstance(telemetry, dict):
+        return ["telemetry_summary_missing"]
+    errors: list[str] = []
+    if telemetry.get("schema_version") != GROUNDING_TELEMETRY_SCHEMA_VERSION:
+        errors.append("telemetry_schema_missing_or_unsupported")
+    if int(telemetry.get("forward_count", 0) or 0) <= 0:
+        errors.append("logits_processor_callback_not_observed")
+    snapshots = telemetry.get("snapshots")
+    if not isinstance(snapshots, list) or not snapshots:
+        errors.append("draft_streamer_snapshot_not_observed")
+    if telemetry.get("stream_ended") is not True:
+        errors.append("draft_streamer_end_not_observed")
+    if not isinstance(telemetry.get("final_output"), dict):
+        errors.append("draft_streamer_final_output_missing")
+    return errors
+
+
+def _run_transformers_detailed(
+    config: RuntimeConfig,
+    prompt: str,
+    media_context: MediaContext | None,
+    max_new_tokens: int,
+    options: BackendRunOptions,
+    node_id: str | None = None,
+) -> BackendRunResult:
+    """Run DiffusionGemma with transport proof and passive per-call telemetry."""
+
+    run_start = time.perf_counter()
+    processor, model = _load_transformers_model(config)
+    media_message_start = time.perf_counter()
+    messages, processor_kwargs = _transformers_messages_and_processor_kwargs(
+        prompt,
+        media_context,
+        visual_first=bool(options.visual_first),
+    )
+    media_message_seconds = time.perf_counter() - media_message_start
+    processor_start = time.perf_counter()
+    template_kwargs: dict[str, Any] = {}
+    if options.thinking_mode == "on":
+        template_kwargs["enable_thinking"] = True
+    elif options.thinking_mode == "off":
+        template_kwargs["enable_thinking"] = False
+    inputs = processor.apply_chat_template(
+        messages,
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+        add_generation_prompt=True,
+        processor_kwargs=processor_kwargs,
+        **template_kwargs,
+    )
+    processor_seconds = time.perf_counter() - processor_start
+    _director_metric_add(
+        "media_preprocess_seconds",
+        media_message_seconds + processor_seconds,
+    )
+    input_tokens = int(inputs["input_ids"].shape[-1]) if "input_ids" in inputs else 0
+    transport = _processor_transport_proof(inputs, model, processor, messages, options.asset_registry)
+    transport["processor_seconds"] = round(processor_seconds, 6)
+    if options.require_transport and not transport.get("not_applicable") and not transport.get(
+        "pixel_transport_confirmed"
+    ):
+        details = ",".join(transport.get("mismatch_reasons", [])) or "unconfirmed"
+        raise VisualTransportError(f"visual_transport_error:{details}", transport)
+
+    import torch
+
+    input_transfer_start = time.perf_counter()
+    inputs = {
+        key: value.to(model.device) if isinstance(value, torch.Tensor) and hasattr(model, "device") else value
+        for key, value in inputs.items()
+    }
+    input_transfer_seconds = time.perf_counter() - input_transfer_start
+    _director_metric_add("media_preprocess_seconds", input_transfer_seconds)
+    sampling_kwargs, effective_sampling = _guarded_sampling_kwargs(options.sampling_profile)
+    generate_kwargs: dict[str, Any] = {
+        "max_new_tokens": int(max_new_tokens),
+        **sampling_kwargs,
+    }
+    collector = None
+    telemetry_setup_error = ""
+    if options.enable_telemetry:
+        try:
+            collector, logits_observer, draft_streamer = build_diffusiongemma_telemetry(
+                initial_input_length=input_tokens,
+                max_denoising_steps=int(effective_sampling["max_denoising_steps"]),
+                canvas_size=int(getattr(getattr(model, "config", None), "canvas_length", 256) or 256),
+                tokenizer=getattr(processor, "tokenizer", processor),
+            )
+            from transformers import LogitsProcessorList
+
+            generate_kwargs["logits_processor"] = LogitsProcessorList([logits_observer])
+            generate_kwargs["streamer"] = draft_streamer
+        except Exception as exc:
+            telemetry_setup_error = str(exc)
+            if options.fail_closed_telemetry:
+                raise RuntimeError(f"visual_grounding_telemetry_error:{exc}") from exc
+
+    seed = int(options.seed) & ((1 << 64) - 1)
+
+    def do_generate() -> Any:
+        cuda_devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+        with torch.random.fork_rng(devices=cuda_devices, enabled=True):
+            torch.manual_seed(seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed)
+            with torch.inference_mode():
+                return model.generate(**inputs, **generate_kwargs)
+
+    prefill_timer = _MultimodalPrefillTimer(model, _processor_inputs_have_pixels(inputs))
+    generate_start = time.perf_counter()
+    try:
+        generated = _run_blocking_with_progress(
+            "DiffusionGemma guarded generate",
+            do_generate,
+            node_id=node_id,
+            estimated_seconds=max(30.0, min(300.0, 45.0 + (float(max_new_tokens) * 0.12))),
+        )
+    finally:
+        generate_seconds = time.perf_counter() - generate_start
+        prefill_seconds, prefill_measured = prefill_timer.finish()
+        _director_metric_add("generation_seconds", generate_seconds)
+        if prefill_measured:
+            _director_metric_add("multimodal_prefill_seconds", prefill_seconds)
+            _director_metric_set("multimodal_prefill_is_separately_measured", True)
+    sequences = getattr(generated, "sequences", generated)
+    decode_start = time.perf_counter()
+    native_decoded_text = ""
+    input_len = inputs["input_ids"].shape[-1] if "input_ids" in inputs else 0
+    if hasattr(processor, "batch_decode"):
+        decode_sequences = sequences[:, input_len:]
+        try:
+            decoded_text = processor.batch_decode(decode_sequences, skip_special_tokens=True)[0]
+        except Exception:
+            decode_sequences = sequences
+            decoded_text = processor.batch_decode(decode_sequences, skip_special_tokens=True)[0]
+        try:
+            native_decoded_text = processor.batch_decode(
+                decode_sequences,
+                skip_special_tokens=False,
+            )[0]
+        except Exception:
+            native_decoded_text = ""
+    elif hasattr(processor, "decode"):
+        decoded_text = processor.decode(sequences[0], skip_special_tokens=True)
+        try:
+            native_decoded_text = processor.decode(sequences[0], skip_special_tokens=False)
+        except Exception:
+            native_decoded_text = ""
+    else:
+        decoded_text = str(sequences)
+        native_decoded_text = decoded_text
+    decode_seconds = time.perf_counter() - decode_start
+    generated_tokens, generated_characters = _record_generated_output(
+        sequences,
+        input_len,
+        processor,
+        str(decoded_text),
+    )
+
+    telemetry: dict[str, Any] = {}
+    if collector is not None:
+        try:
+            telemetry = collector.summary()
+        except Exception as exc:
+            if options.fail_closed_telemetry:
+                raise RuntimeError(f"visual_grounding_telemetry_error:{exc}") from exc
+            telemetry = {"errors": [{"stage": "summary", "message": str(exc)}]}
+    if telemetry_setup_error:
+        telemetry.setdefault("errors", []).append(
+            {"stage": "setup", "message": telemetry_setup_error}
+        )
+    if options.enable_telemetry:
+        existing_integrity_messages = {
+            str(item.get("message", ""))
+            for item in telemetry.get("errors", [])
+            if isinstance(item, dict)
+        }
+        for message in _telemetry_integrity_errors(telemetry):
+            if message not in existing_integrity_messages:
+                telemetry.setdefault("errors", []).append(
+                    {"stage": "integrity", "message": message}
+                )
+    if options.fail_closed_telemetry and telemetry.get("errors"):
+        raise RuntimeError(
+            "visual_grounding_telemetry_error:" + _json_dumps(telemetry.get("errors"))
+        )
+
+    tokens_per_forward = getattr(generated, "tokens_per_forward", None)
+    try:
+        tokens_per_forward_value = tokens_per_forward.detach().cpu().tolist()
+    except Exception:
+        tokens_per_forward_value = []
+    total_seconds = time.perf_counter() - run_start
+    run_result = BackendRunResult(
+        decoded_text=str(decoded_text),
+        native_decoded_text=str(native_decoded_text),
+        stage=str(options.stage or "backend"),
+        transport=transport,
+        telemetry=telemetry,
+        effective_sampling=effective_sampling,
+        timing={
+            "media_message_seconds": round(media_message_seconds, 6),
+            "processor_seconds": round(processor_seconds, 6),
+            "input_transfer_seconds": round(input_transfer_seconds, 6),
+            "multimodal_prefill_seconds": round(prefill_seconds, 6),
+            "multimodal_prefill_measured": bool(prefill_measured),
+            "generation_seconds": round(generate_seconds, 6),
+            "decode_seconds": round(decode_seconds, 6),
+            "total_seconds": round(total_seconds, 6),
+        },
+        forward_counts={
+            "decoder_forward_count": int(telemetry.get("forward_count", 0) or 0),
+            "tokens_per_forward": tokens_per_forward_value,
+        },
+        input_tokens=input_tokens,
+        generated_tokens=generated_tokens,
+        generated_characters=generated_characters,
+    )
+    _director_metric_append_call(
+        {
+            "stage": run_result.stage,
+            "max_new_tokens": int(max_new_tokens),
+            "input_token_count": run_result.input_tokens,
+            "generated_token_count": run_result.generated_tokens,
+            "generated_character_count": run_result.generated_characters,
+            **copy.deepcopy(run_result.timing),
+        }
+    )
+    return run_result
 
 
 def _run_gguf_subprocess(config: RuntimeConfig, prompt: str, max_new_tokens: int, node_id: str | None = None) -> str:
@@ -5695,8 +10234,12 @@ def _run_gguf_subprocess(config: RuntimeConfig, prompt: str, max_new_tokens: int
     )
     if result.returncode != 0:
         raise RuntimeError(f"GGUF subprocess failed with code {result.returncode}: {result.stderr.strip()}")
-    _dg_log("GGUF subprocess finished in %.2fs.", time.perf_counter() - subprocess_start)
-    return _strip_cli_runtime_lines(result.stdout)
+    generation_seconds = time.perf_counter() - subprocess_start
+    _director_metric_add("generation_seconds", generation_seconds)
+    text = _strip_cli_runtime_lines(result.stdout)
+    _director_metric_add("generated_character_count", len(text))
+    _dg_log("GGUF subprocess finished in %.2fs.", generation_seconds)
+    return text
 
 
 def _run_backend(
@@ -5717,10 +10260,80 @@ def _run_backend(
     raise RuntimeError(f"Backend {config.backend!r} does not provide model inference.")
 
 
+def _run_backend_detailed(
+    config: RuntimeConfig,
+    prompt: str,
+    media_context: MediaContext | None,
+    max_new_tokens: int,
+    options: BackendRunOptions,
+    node_id: str | None = None,
+) -> BackendRunResult:
+    if config.backend == "transformers_inprocess":
+        return _run_transformers_detailed(
+            config,
+            prompt,
+            media_context,
+            max_new_tokens,
+            options,
+            node_id=node_id,
+        )
+    started = time.perf_counter()
+    text = _run_backend(config, prompt, media_context, max_new_tokens, node_id=node_id)
+    expected = int(max(0, _safe_float(options.asset_registry.get("expected_image_count"), 0.0)))
+    transport = {
+        "model_input_keys": [],
+        "pixel_tensors": {},
+        "expected_sample_count": expected,
+        "processor_observed_sample_count": 0,
+        "pixel_transport_confirmed": False,
+        "not_applicable": expected == 0,
+        "mismatch_reasons": ["backend_has_no_processor_pixel_transport"] if expected else [],
+    }
+    if options.require_transport and expected:
+        raise VisualTransportError(
+            "visual_transport_error:backend_has_no_processor_pixel_transport",
+            transport,
+        )
+    run_result = BackendRunResult(
+        decoded_text=text,
+        stage=str(options.stage or "backend"),
+        transport=transport,
+        telemetry={
+            "errors": [
+                {
+                    "stage": "backend",
+                    "message": "Passive denoising telemetry is available only for in-process DiffusionGemma.",
+                }
+            ]
+        },
+        effective_sampling={
+            "profile": "gguf_compatibility_scalar",
+            "temperature": config.temperature,
+        },
+        timing={"total_seconds": round(time.perf_counter() - started, 6)},
+        generated_characters=len(text),
+    )
+    _director_metric_append_call(
+        {
+            "stage": run_result.stage,
+            "max_new_tokens": int(max_new_tokens),
+            "input_token_count": 0,
+            "generated_token_count": 0,
+            "generated_character_count": run_result.generated_characters,
+            **copy.deepcopy(run_result.timing),
+        }
+    )
+    return run_result
+
+
 def _maybe_unload(config: RuntimeConfig) -> None:
     if config.unload_policy != "unload_after_run":
         return
-    _release_transformers_runtime()
+    unload_start = time.perf_counter()
+    try:
+        _release_transformers_runtime()
+    finally:
+        _director_metric_add("model_unload_seconds", time.perf_counter() - unload_start)
 
 
 def _runtime_config_with_temperature(config: RuntimeConfig, temperature: float) -> RuntimeConfig:
@@ -5743,7 +10356,52 @@ def _runtime_config_with_temperature(config: RuntimeConfig, temperature: float) 
     return updated
 
 
-def _run_generation_packet(
+def _run_backend_for_packet(
+    model_config: RuntimeConfig,
+    prompt: str,
+    media_context: MediaContext | None,
+    max_new_tokens: int,
+    node_id: str | None,
+    backend_options: BackendRunOptions | None,
+    backend_results: list[BackendRunResult] | None,
+) -> str:
+    if backend_options is None:
+        return _run_backend(
+            model_config,
+            prompt,
+            media_context,
+            int(max_new_tokens),
+            node_id=node_id,
+        )
+    call_options = copy.copy(backend_options)
+    call_ordinal = (
+        backend_options.call_budget.claim()
+        if isinstance(backend_options.call_budget, BackendCallBudget)
+        else ((len(backend_results) if isinstance(backend_results, list) else 0) + 1)
+    )
+    call_options.seed = (int(call_options.seed) + call_ordinal - 1) & ((1 << 64) - 1)
+    base_stage = str(call_options.stage or "backend")
+    existing_results = backend_results if isinstance(backend_results, list) else []
+    if any(result.stage == base_stage for result in existing_results):
+        repair_count = 1 + sum(
+            1 for result in existing_results if result.stage.startswith("target_repair_")
+        )
+        call_options.stage = f"target_repair_{repair_count}"
+    result = _run_backend_detailed(
+        model_config,
+        prompt,
+        media_context,
+        int(max_new_tokens),
+        call_options,
+        node_id=node_id,
+    )
+    result.stage = str(call_options.stage or "backend")
+    if isinstance(backend_results, list):
+        backend_results.append(result)
+    return result.decoded_text
+
+
+def _run_generation_packet_legacy(
     model_config: RuntimeConfig,
     gemma_context: GemmaContext,
     target_config: TargetProfileConfig | dict[str, Any],
@@ -5755,12 +10413,27 @@ def _run_generation_packet(
     creative_strength: float = 0.6,
     thinking_mode: str = "off",
     node_id: str | None = None,
+    backend_options: BackendRunOptions | None = None,
+    backend_results: list[BackendRunResult] | None = None,
+    manage_unload: bool = True,
+    max_refinement_attempts_override: int | None = None,
+    refinement_evidence_context: str = "",
+    deterministic_transport_repair: bool = False,
+    native_h3_output: bool = False,
 ) -> tuple[dict[str, Any], str, str, str, bool, str, dict[str, Any]]:
     total_start = time.perf_counter()
     if not isinstance(model_config, RuntimeConfig):
         raise TypeError("model_config must come from DiffusionGemma Model Loader.")
     context = gemma_context if isinstance(gemma_context, GemmaContext) else _gemma_context_from_media("")
     target = _target_profile_config_to_dict(target_config)
+    if (
+        target["target_profile"] == "minimax_h3"
+        and target["audio_mode"] == "visual_only"
+        and target["minimax_h3_dialogue_mode"] == "required"
+    ):
+        raise ValueError(
+            "minimax_h3_dialogue_audio_mode_conflict: dialogue_mode=required cannot be used with audio_mode=visual_only"
+        )
     creativity_mode = _normalize_creativity_mode(creativity_mode)
     creative_strength = _normalize_creative_strength(creative_strength)
     thinking_mode = _normalize_thinking_mode(thinking_mode)
@@ -5772,6 +10445,14 @@ def _run_generation_packet(
             media_metadata["minimax_h3_reference_manifest"] = _normalize_minimax_h3_reference_manifest(
                 str(media_metadata.get("minimax_h3_reference_manifest", ""))
             )
+            media_metadata["minimax_h3_expected_subject_count"] = (
+                _normalize_minimax_h3_expected_subject_count(
+                    media_metadata.get("minimax_h3_expected_subject_count", 0)
+                )
+            )
+    minimax_h3_expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+        media_metadata.get("minimax_h3_expected_subject_count", 0)
+    )
     pixels_present = bool(context.images is not None)
     pixels_sent = bool(pixels_present and _runtime_supports_pixels(model_config))
     visual_description = _clean_visual_description(context.visual_description or str(media_metadata.get("visual_description", "")))
@@ -5824,6 +10505,12 @@ def _run_generation_packet(
         thinking_mode,
         target["minimax_h3_mode"],
         str(media_metadata.get("minimax_h3_reference_manifest", "")),
+        target["minimax_h3_shot_count"],
+        native_h3_output,
+        target["minimax_h3_dialogue_mode"],
+        target["minimax_h3_dialogue_line_count"],
+        target["minimax_h3_dialogue_guidance"],
+        target["ltx_generation_mode"],
     )
     raw_output = ""
     answer_text = ""
@@ -5848,11 +10535,23 @@ def _run_generation_packet(
         backend_media_context = _media_context_from_gemma_context(working_context) if _runtime_supports_pixels(model_config) else None
         backend_start = time.perf_counter()
         _dg_log("Backend dispatch. backend=%s pixels_sent=%s", model_config.backend, bool(backend_media_context))
-        raw_output = _run_backend(model_config, model_prompt, backend_media_context, int(max_new_tokens), node_id=node_id)
+        raw_output = _run_backend_for_packet(
+            model_config,
+            model_prompt,
+            backend_media_context,
+            int(max_new_tokens),
+            node_id,
+            backend_options,
+            backend_results,
+        )
         backend_seconds = time.perf_counter() - backend_start
         _dg_log("Backend returned in %.2fs. raw_output_chars=%s", backend_seconds, len(raw_output))
         postprocess_start = time.perf_counter()
-        reasoning_text, answer_text = _split_reasoning_and_answer(raw_output)
+        if native_h3_output:
+            answer_text = raw_output
+            reasoning_text = ""
+        else:
+            reasoning_text, answer_text = _split_reasoning_and_answer(raw_output)
         packet, parse_valid, salvage_warning = repair_or_salvage_prompt_packet(
             answer_text or raw_output,
             working_context,
@@ -5860,6 +10559,8 @@ def _run_generation_packet(
             int(max_output_chars),
             creativity_mode,
             creative_strength,
+            deterministic_transport_repair,
+            native_h3_output,
         )
         if target["target_profile"] == "minimax_h3" and parse_valid:
             h3_duration = _minimax_h3_duration_seconds(
@@ -5876,9 +10577,685 @@ def _run_generation_packet(
                 int(max_output_chars),
                 target["minimax_h3_mode"],
                 str(media_metadata.get("minimax_h3_reference_manifest", "")),
+                target["minimax_h3_shot_count"],
+                target["minimax_h3_dialogue_mode"],
+                target["minimax_h3_dialogue_line_count"],
+                target["minimax_h3_dialogue_guidance"],
+                minimax_h3_expected_subject_count,
             )
-            refinable_reasons = [reason for reason in initial_h3_reasons if reason in _MINIMAX_H3_REFINABLE_REASONS]
-            if refinable_reasons:
+            default_refinement_attempts = 2 if target["minimax_h3_mode"] == "ref2va" else 1
+            max_refinement_attempts = (
+                default_refinement_attempts
+                if max_refinement_attempts_override is None
+                else max(0, min(2, int(max_refinement_attempts_override)))
+            )
+
+            def attempt_deterministic_ref2va_speaker_patch(
+                candidate_prompt: str,
+                candidate_reasons: list[str],
+            ) -> tuple[str, dict[str, Any], bool]:
+                patch_report: dict[str, Any] = {
+                    "attempted": True,
+                    "accepted": False,
+                    "source": "deterministic_unambiguous_subject_anchor",
+                    "trigger_reasons": list(candidate_reasons),
+                }
+                if set(candidate_reasons) != {
+                    "minimax_h3_dialogue_speaker_invalid"
+                }:
+                    patch_report["last_reasons"] = [
+                        "ref2va_deterministic_speaker_patch_trigger_invalid"
+                    ]
+                    return candidate_prompt, patch_report, False
+                verified_ledger = (
+                    media_metadata.get("verified_grounding_ledger")
+                    if isinstance(media_metadata.get("verified_grounding_ledger"), dict)
+                    else {}
+                )
+                evidence_report_id = str(
+                    media_metadata.get("grounding_evidence_report_id", "")
+                )
+                reference_manifest = str(
+                    media_metadata.get("minimax_h3_reference_manifest", "")
+                )
+                preflight_reasons = (
+                    _minimax_h3_ref2va_contract_patch_feasibility_reasons(
+                        candidate_prompt,
+                        candidate_reasons,
+                        reference_manifest,
+                        verified_ledger,
+                    )
+                )
+                if not evidence_report_id:
+                    preflight_reasons = [
+                        *preflight_reasons,
+                        "ref2va_contract_patch_evidence_report_missing",
+                    ]
+                if preflight_reasons:
+                    patch_report["last_reasons"] = list(
+                        dict.fromkeys(preflight_reasons)
+                    )
+                    return candidate_prompt, patch_report, False
+                missing_anchors = [
+                    anchor
+                    for anchor in _minimax_h3_ref2va_dialogue_anchors(
+                        candidate_prompt
+                    )
+                    if anchor["speaker_missing"]
+                ]
+                payload = {
+                    "schema": _MINIMAX_H3_REF2VA_CONTRACT_PATCH_SCHEMA,
+                    "evidence_report_id": evidence_report_id,
+                    "subject_definitions": [],
+                    "dialogue_speakers": [
+                        {
+                            "shot": anchor["shot"],
+                            "dialogue_sha256": anchor["dialogue_sha256"],
+                            "subject_tag": anchor["candidate_subject_tags"][0],
+                        }
+                        for anchor in missing_anchors
+                    ],
+                }
+                patch_plan, validation_reasons = (
+                    _validated_minimax_h3_ref2va_contract_patch(
+                        _json_dumps(payload),
+                        candidate_prompt,
+                        reference_manifest,
+                        evidence_report_id,
+                        verified_ledger,
+                        candidate_reasons,
+                    )
+                )
+                if validation_reasons:
+                    patch_report["last_reasons"] = list(validation_reasons)
+                    return candidate_prompt, patch_report, False
+                patched_prompt, operations, apply_reasons = (
+                    _apply_minimax_h3_ref2va_contract_patch(
+                        candidate_prompt,
+                        patch_plan,
+                    )
+                )
+                patched_reasons = _minimax_h3_prompt_validation_reasons(
+                    patched_prompt,
+                    h3_duration,
+                    working_context.user_prompt,
+                    target["audio_mode"],
+                    int(max_output_chars),
+                    target["minimax_h3_mode"],
+                    reference_manifest,
+                    target["minimax_h3_shot_count"],
+                    target["minimax_h3_dialogue_mode"],
+                    target["minimax_h3_dialogue_line_count"],
+                    target["minimax_h3_dialogue_guidance"],
+                    minimax_h3_expected_subject_count,
+                )
+                final_reasons = list(
+                    dict.fromkeys([*apply_reasons, *patched_reasons])
+                )
+                if final_reasons:
+                    patch_report["last_reasons"] = final_reasons
+                    return candidate_prompt, patch_report, False
+                patch_report.update(
+                    {
+                        "accepted": True,
+                        "operations": operations,
+                        "grounding_fact_ids": [],
+                        "compiled_prompt_sha256": hashlib.sha256(
+                            patched_prompt.encode("utf-8")
+                        ).hexdigest(),
+                    }
+                )
+                return patched_prompt, patch_report, True
+
+            def attempt_ref2va_contract_patch(
+                candidate_prompt: str,
+                candidate_reasons: list[str],
+                attempt_limit: int,
+            ) -> tuple[str, dict[str, Any], bool]:
+                nonlocal backend_seconds, refinement_backend_seconds
+                patch_report: dict[str, Any] = {
+                    "attempted": True,
+                    "accepted": False,
+                    "trigger_reasons": list(candidate_reasons),
+                    "attempts": [],
+                }
+                verified_ledger = (
+                    media_metadata.get("verified_grounding_ledger")
+                    if isinstance(media_metadata.get("verified_grounding_ledger"), dict)
+                    else {}
+                )
+                evidence_report_id = str(
+                    media_metadata.get("grounding_evidence_report_id", "")
+                )
+                reference_manifest = str(
+                    media_metadata.get("minimax_h3_reference_manifest", "")
+                )
+                base_patch_prompt = _build_minimax_h3_ref2va_contract_patch_prompt(
+                    working_context.user_prompt,
+                    candidate_prompt,
+                    reference_manifest,
+                    evidence_report_id,
+                    verified_ledger,
+                    candidate_reasons,
+                )
+                retry_reasons: list[str] = []
+                for patch_index in range(max(0, min(2, int(attempt_limit)))):
+                    patch_prompt = base_patch_prompt
+                    if retry_reasons:
+                        patch_prompt = (
+                            f"{base_patch_prompt}\n\nRETRY CORRECTION: The previous sidecar was rejected for "
+                            f"{_json_dumps(retry_reasons)}. Return a fresh complete sidecar fixing only those strict schema or evidence-selection defects."
+                        )
+                    attempt_report: dict[str, Any] = {
+                        "attempt": patch_index + 1,
+                        "stage": f"ref2va_contract_patch_{patch_index + 1}",
+                        "prompt_chars": len(patch_prompt),
+                    }
+                    patch_report["attempts"].append(attempt_report)
+                    patch_options = (
+                        copy.copy(backend_options)
+                        if backend_options is not None
+                        else BackendRunOptions()
+                    )
+                    patch_options.stage = f"ref2va_contract_patch_{patch_index + 1}"
+                    patch_start = time.perf_counter()
+                    try:
+                        patch_raw = _run_backend_for_packet(
+                            model_config,
+                            patch_prompt,
+                            None,
+                            min(int(max_new_tokens), 768),
+                            node_id,
+                            patch_options,
+                            backend_results,
+                        )
+                        attempt_report["output_sha256"] = hashlib.sha256(
+                            patch_raw.encode("utf-8")
+                        ).hexdigest()
+                        patch_plan, validation_reasons = (
+                            _validated_minimax_h3_ref2va_contract_patch(
+                                patch_raw,
+                                candidate_prompt,
+                                reference_manifest,
+                                evidence_report_id,
+                                verified_ledger,
+                                candidate_reasons,
+                            )
+                        )
+                        retry_reasons = list(validation_reasons)
+                        attempt_report["patch_validation_reasons"] = list(
+                            validation_reasons
+                        )
+                        if not validation_reasons:
+                            patched_prompt, operations, apply_reasons = (
+                                _apply_minimax_h3_ref2va_contract_patch(
+                                    candidate_prompt,
+                                    patch_plan,
+                                )
+                            )
+                            patched_reasons = _minimax_h3_prompt_validation_reasons(
+                                patched_prompt,
+                                h3_duration,
+                                working_context.user_prompt,
+                                target["audio_mode"],
+                                int(max_output_chars),
+                                target["minimax_h3_mode"],
+                                reference_manifest,
+                                target["minimax_h3_shot_count"],
+                                target["minimax_h3_dialogue_mode"],
+                                target["minimax_h3_dialogue_line_count"],
+                                target["minimax_h3_dialogue_guidance"],
+                                minimax_h3_expected_subject_count,
+                            )
+                            retry_reasons = list(
+                                dict.fromkeys([*apply_reasons, *patched_reasons])
+                            )
+                            attempt_report["patch_apply_reasons"] = list(
+                                apply_reasons
+                            )
+                            attempt_report["candidate_reasons"] = list(
+                                patched_reasons
+                            )
+                            if not apply_reasons and not patched_reasons:
+                                attempt_report["accepted"] = True
+                                patch_report.update(
+                                    {
+                                        "accepted": True,
+                                        "accepted_attempt": patch_index + 1,
+                                        "operations": operations,
+                                        "grounding_fact_ids": list(
+                                            patch_plan.get("grounding_fact_ids", [])
+                                        ),
+                                        "output_sha256": attempt_report[
+                                            "output_sha256"
+                                        ],
+                                        "compiled_prompt_sha256": hashlib.sha256(
+                                            patched_prompt.encode("utf-8")
+                                        ).hexdigest(),
+                                    }
+                                )
+                                return patched_prompt, patch_report, True
+                    except Exception as patch_exc:
+                        if (
+                            backend_options is not None
+                            and backend_options.fail_closed_telemetry
+                            and "visual_grounding_telemetry_error"
+                            in str(patch_exc).lower()
+                        ):
+                            raise
+                        retry_reasons = [str(patch_exc)]
+                        attempt_report["error"] = str(patch_exc)
+                        patch_report["error"] = str(patch_exc)
+                    finally:
+                        elapsed = time.perf_counter() - patch_start
+                        backend_seconds += elapsed
+                        refinement_backend_seconds += elapsed
+                        attempt_report["backend_seconds"] = round(elapsed, 3)
+                patch_report["last_reasons"] = list(retry_reasons)
+                patch_report["backend_seconds"] = round(
+                    sum(
+                        _safe_float(attempt.get("backend_seconds"), 0.0)
+                        for attempt in patch_report["attempts"]
+                    ),
+                    3,
+                )
+                return candidate_prompt, patch_report, False
+
+            initial_reason_set = set(initial_h3_reasons)
+            initial_contract_patch_preflight_reasons = (
+                _minimax_h3_ref2va_contract_patch_feasibility_reasons(
+                    initial_h3_prompt,
+                    initial_h3_reasons,
+                    str(media_metadata.get("minimax_h3_reference_manifest", "")),
+                    media_metadata.get("verified_grounding_ledger")
+                    if isinstance(
+                        media_metadata.get("verified_grounding_ledger"), dict
+                    )
+                    else {},
+                )
+                if target["minimax_h3_mode"] == "ref2va"
+                and initial_reason_set
+                and initial_reason_set.issubset(
+                    _MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS
+                )
+                else []
+            )
+            if (
+                target["minimax_h3_mode"] == "ref2va"
+                and initial_reason_set == {"minimax_h3_dialogue_speaker_invalid"}
+                and not initial_contract_patch_preflight_reasons
+            ):
+                (
+                    deterministic_patched_prompt,
+                    deterministic_patch_report,
+                    deterministic_patch_accepted,
+                ) = attempt_deterministic_ref2va_speaker_patch(
+                    initial_h3_prompt,
+                    initial_h3_reasons,
+                )
+                refinement_report = {
+                    "attempted": True,
+                    "accepted": deterministic_patch_accepted,
+                    "repair_mode": "deterministic_unique_subject_speaker_patch",
+                    "trigger_reasons": list(initial_h3_reasons),
+                    "initial_reasons": list(initial_h3_reasons),
+                    "deterministic_speaker_patch": deterministic_patch_report,
+                    "backend_seconds": round(refinement_backend_seconds, 3),
+                }
+                if deterministic_patch_accepted:
+                    packet["minimax_h3_prompt"] = deterministic_patched_prompt
+                    packet_metadata = (
+                        packet.get("metadata")
+                        if isinstance(packet.get("metadata"), dict)
+                        else {}
+                    )
+                    packet_metadata.update(
+                        {
+                            "minimax_h3_ref2va_contract_patch_source": "deterministic_unique_subject_speaker_patch",
+                            "minimax_h3_ref2va_contract_patch_operations": deterministic_patch_report.get(
+                                "operations", []
+                            ),
+                            "minimax_h3_ref2va_contract_compiled_prompt_sha256": deterministic_patch_report.get(
+                                "compiled_prompt_sha256", ""
+                            ),
+                        }
+                    )
+                    packet["metadata"] = packet_metadata
+                    initial_h3_prompt = deterministic_patched_prompt
+                    initial_h3_reasons = []
+                    initial_reason_set = set()
+                else:
+                    initial_contract_patch_preflight_reasons = list(
+                        deterministic_patch_report.get(
+                            "last_reasons",
+                            ["ref2va_deterministic_speaker_patch_failed"],
+                        )
+                    )
+            dialogue_only_failure = bool(initial_reason_set) and initial_reason_set.issubset(
+                _MINIMAX_H3_DIALOGUE_LOCAL_REASONS
+            )
+            if (
+                target["minimax_h3_mode"] == "ref2va"
+                and initial_reason_set == {"minimax_h3_dialogue_speaker_invalid"}
+                and initial_contract_patch_preflight_reasons
+            ):
+                dialogue_only_failure = False
+            ref2va_contract_patch_attempted = False
+            if (
+                target["minimax_h3_mode"] == "ref2va"
+                and initial_reason_set
+                and initial_reason_set.issubset(
+                    _MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS
+                )
+                and "minimax_h3_ref_subject_definition_invalid"
+                in initial_reason_set
+                and not initial_contract_patch_preflight_reasons
+                and max_refinement_attempts > 0
+            ):
+                (
+                    contract_patched_prompt,
+                    contract_patch_report,
+                    contract_patch_accepted,
+                ) = attempt_ref2va_contract_patch(
+                    initial_h3_prompt,
+                    initial_h3_reasons,
+                    max_refinement_attempts,
+                )
+                ref2va_contract_patch_attempted = True
+                refinement_report = {
+                    "attempted": True,
+                    "accepted": contract_patch_accepted,
+                    "repair_mode": "ref2va_contract_patch",
+                    "trigger_reasons": list(initial_h3_reasons),
+                    "initial_reasons": list(initial_h3_reasons),
+                    "ref2va_contract_patch": contract_patch_report,
+                    "backend_seconds": round(refinement_backend_seconds, 3),
+                }
+                if contract_patch_accepted:
+                    packet["minimax_h3_prompt"] = contract_patched_prompt
+                    packet_metadata = (
+                        packet.get("metadata")
+                        if isinstance(packet.get("metadata"), dict)
+                        else {}
+                    )
+                    packet_metadata.update(
+                        {
+                            "minimax_h3_ref2va_contract_patch_source": "verified_ledger_host_compiled",
+                            "minimax_h3_ref2va_contract_patch_operations": contract_patch_report.get(
+                                "operations", []
+                            ),
+                            "minimax_h3_ref2va_contract_patch_output_sha256": contract_patch_report.get(
+                                "output_sha256", ""
+                            ),
+                            "minimax_h3_ref2va_contract_compiled_prompt_sha256": contract_patch_report.get(
+                                "compiled_prompt_sha256", ""
+                            ),
+                        }
+                    )
+                    packet_metadata["used_grounding_fact_ids"] = list(
+                        dict.fromkeys(
+                            [
+                                *(
+                                    packet_metadata.get("used_grounding_fact_ids", [])
+                                    if isinstance(
+                                        packet_metadata.get("used_grounding_fact_ids"),
+                                        list,
+                                    )
+                                    else []
+                                ),
+                                *contract_patch_report.get("grounding_fact_ids", []),
+                            ]
+                        )
+                    )
+                    packet["metadata"] = packet_metadata
+                    initial_h3_prompt = contract_patched_prompt
+                    initial_h3_reasons = []
+                    initial_reason_set = set()
+                    dialogue_only_failure = False
+            if (
+                target["minimax_h3_dialogue_mode"] == "required"
+                and initial_reason_set == {"minimax_h3_dialogue_count_mismatch"}
+                and max_refinement_attempts > 0
+            ):
+                existing_dialogue_count = _minimax_h3_dialogue_block_count(
+                    initial_h3_prompt
+                )
+                missing_dialogue_count = (
+                    target["minimax_h3_dialogue_line_count"]
+                    - existing_dialogue_count
+                )
+                dialogue_patch_report: dict[str, Any] = {
+                    "attempted": True,
+                    "accepted": False,
+                    "missing_line_count": missing_dialogue_count,
+                    "initial_reasons": list(initial_h3_reasons),
+                    "attempts": [],
+                    "transport_diagnostics": _minimax_h3_dialogue_diagnostics(
+                        initial_h3_prompt,
+                        target["minimax_h3_mode"],
+                    ),
+                }
+                if missing_dialogue_count > 0:
+                    base_dialogue_patch_prompt = _build_minimax_h3_dialogue_patch_prompt(
+                        working_context.user_prompt,
+                        initial_h3_prompt,
+                        missing_dialogue_count,
+                        target["minimax_h3_mode"],
+                        target["minimax_h3_dialogue_guidance"],
+                        refinement_evidence_context,
+                    )
+                    patch_token_budget = min(
+                        int(max_new_tokens),
+                        max(192, min(768, 128 + 96 * missing_dialogue_count)),
+                    )
+                    retry_reasons: list[str] = []
+                    for patch_index in range(max_refinement_attempts):
+                        dialogue_patch_prompt = base_dialogue_patch_prompt
+                        if retry_reasons:
+                            dialogue_patch_prompt = (
+                                f"{base_dialogue_patch_prompt}\n\nRETRY CORRECTION: The previous sidecar was rejected for "
+                                f"{_json_dumps(retry_reasons)}. Return a fresh complete sidecar that fixes only those machine-format defects."
+                            )
+                        attempt_report: dict[str, Any] = {
+                            "attempt": patch_index + 1,
+                            "stage": f"dialogue_patch_{patch_index + 1}",
+                            "prompt_chars": len(dialogue_patch_prompt),
+                        }
+                        dialogue_patch_report["attempts"].append(attempt_report)
+                        patch_options = (
+                            copy.copy(backend_options)
+                            if backend_options is not None
+                            else BackendRunOptions()
+                        )
+                        patch_options.stage = f"dialogue_patch_{patch_index + 1}"
+                        patch_start = time.perf_counter()
+                        try:
+                            dialogue_patch_raw = _run_backend_for_packet(
+                                model_config,
+                                dialogue_patch_prompt,
+                                None,
+                                patch_token_budget,
+                                node_id,
+                                patch_options,
+                                backend_results,
+                            )
+                            attempt_report["output_sha256"] = hashlib.sha256(
+                                dialogue_patch_raw.encode("utf-8")
+                            ).hexdigest()
+                            patch_records, patch_validation_reasons = (
+                                _validated_minimax_h3_dialogue_patch_records(
+                                    dialogue_patch_raw,
+                                    initial_h3_prompt,
+                                    target["minimax_h3_mode"],
+                                    missing_dialogue_count,
+                                )
+                            )
+                            retry_reasons = list(patch_validation_reasons)
+                            attempt_report["patch_validation_reasons"] = list(
+                                patch_validation_reasons
+                            )
+                            dialogue_patch_report["patch_validation_reasons"] = list(
+                                patch_validation_reasons
+                            )
+                            if not patch_validation_reasons:
+                                (
+                                    patched_h3_prompt,
+                                    patch_operations,
+                                    patch_apply_reasons,
+                                ) = _apply_minimax_h3_dialogue_patch_records(
+                                    initial_h3_prompt,
+                                    target["minimax_h3_mode"],
+                                    patch_records,
+                                )
+                                patched_reasons = _minimax_h3_prompt_validation_reasons(
+                                    patched_h3_prompt,
+                                    h3_duration,
+                                    working_context.user_prompt,
+                                    target["audio_mode"],
+                                    int(max_output_chars),
+                                    target["minimax_h3_mode"],
+                                    str(
+                                        media_metadata.get(
+                                            "minimax_h3_reference_manifest",
+                                            "",
+                                        )
+                                    ),
+                                    target["minimax_h3_shot_count"],
+                                    target["minimax_h3_dialogue_mode"],
+                                    target["minimax_h3_dialogue_line_count"],
+                                    target["minimax_h3_dialogue_guidance"],
+                                    minimax_h3_expected_subject_count,
+                                )
+                                new_non_dialogue_reasons = [
+                                    reason
+                                    for reason in patched_reasons
+                                    if reason not in initial_reason_set
+                                    and reason not in _MINIMAX_H3_DIALOGUE_LOCAL_REASONS
+                                ]
+                                retry_reasons = list(
+                                    dict.fromkeys(
+                                        [
+                                            *patch_apply_reasons,
+                                            *patched_reasons,
+                                            *new_non_dialogue_reasons,
+                                        ]
+                                    )
+                                )
+                                attempt_report["patch_apply_reasons"] = list(
+                                    patch_apply_reasons
+                                )
+                                attempt_report["candidate_reasons"] = list(
+                                    patched_reasons
+                                )
+                                attempt_report["new_non_dialogue_reasons"] = list(
+                                    new_non_dialogue_reasons
+                                )
+                                dialogue_patch_report["patch_apply_reasons"] = list(
+                                    patch_apply_reasons
+                                )
+                                dialogue_patch_report["candidate_reasons"] = list(
+                                    patched_reasons
+                                )
+                                dialogue_patch_report["new_non_dialogue_reasons"] = list(
+                                    new_non_dialogue_reasons
+                                )
+                                if (
+                                    not patch_apply_reasons
+                                    and not patched_reasons
+                                    and not new_non_dialogue_reasons
+                                ):
+                                    packet["minimax_h3_prompt"] = patched_h3_prompt
+                                    packet_metadata = (
+                                        packet.get("metadata")
+                                        if isinstance(packet.get("metadata"), dict)
+                                        else {}
+                                    )
+                                    packet_metadata.update(
+                                        {
+                                            "minimax_h3_dialogue_patch_source": "model_authored_host_compiled",
+                                            "minimax_h3_dialogue_patch_inserted_count": len(
+                                                patch_operations
+                                            ),
+                                            "minimax_h3_dialogue_patch_shots": [
+                                                operation["shot"]
+                                                for operation in patch_operations
+                                            ],
+                                            "minimax_h3_dialogue_patch_operations": patch_operations,
+                                            "minimax_h3_dialogue_patch_output_sha256": attempt_report[
+                                                "output_sha256"
+                                            ],
+                                            "minimax_h3_dialogue_compiled_prompt_sha256": hashlib.sha256(
+                                                patched_h3_prompt.encode("utf-8")
+                                            ).hexdigest(),
+                                        }
+                                    )
+                                    packet["metadata"] = packet_metadata
+                                    initial_h3_prompt = patched_h3_prompt
+                                    initial_h3_reasons = []
+                                    initial_reason_set = set()
+                                    dialogue_only_failure = False
+                                    attempt_report["accepted"] = True
+                                    dialogue_patch_report["accepted"] = True
+                                    dialogue_patch_report["accepted_attempt"] = (
+                                        patch_index + 1
+                                    )
+                                    dialogue_patch_report["inserted_count"] = len(
+                                        patch_operations
+                                    )
+                                    dialogue_patch_report["shots"] = [
+                                        operation["shot"]
+                                        for operation in patch_operations
+                                    ]
+                                    break
+                        except Exception as dialogue_patch_exc:
+                            if (
+                                backend_options is not None
+                                and backend_options.fail_closed_telemetry
+                                and "visual_grounding_telemetry_error"
+                                in str(dialogue_patch_exc).lower()
+                            ):
+                                raise
+                            retry_reasons = [str(dialogue_patch_exc)]
+                            attempt_report["error"] = str(dialogue_patch_exc)
+                            dialogue_patch_report["error"] = str(dialogue_patch_exc)
+                        finally:
+                            patch_backend_seconds = time.perf_counter() - patch_start
+                            refinement_backend_seconds += patch_backend_seconds
+                            backend_seconds += patch_backend_seconds
+                            attempt_report["backend_seconds"] = round(
+                                patch_backend_seconds,
+                                3,
+                            )
+                    dialogue_patch_report["backend_seconds"] = round(
+                        sum(
+                            _safe_float(attempt.get("backend_seconds"), 0.0)
+                            for attempt in dialogue_patch_report["attempts"]
+                        ),
+                        3,
+                    )
+                    refinement_report = {
+                        "attempted": True,
+                        "accepted": bool(dialogue_patch_report.get("accepted")),
+                        "repair_mode": "dialogue_patch",
+                        "trigger_reasons": ["minimax_h3_dialogue_count_mismatch"],
+                        "initial_reasons": ["minimax_h3_dialogue_count_mismatch"],
+                        "dialogue_patch": dialogue_patch_report,
+                        "backend_seconds": round(refinement_backend_seconds, 3),
+                    }
+            refinable_reasons = [
+                reason
+                for reason in initial_h3_reasons
+                if reason in _MINIMAX_H3_REFINABLE_REASONS
+                and not (
+                    dialogue_only_failure
+                    and reason in _MINIMAX_H3_DIALOGUE_LOCAL_REASONS
+                )
+                and not (
+                    ref2va_contract_patch_attempted
+                    and reason in _MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS
+                )
+            ]
+            if refinable_reasons and max_refinement_attempts > 0:
                 refinement_report = {
                     "attempted": True,
                     "accepted": False,
@@ -5889,7 +11266,15 @@ def _run_generation_packet(
                 refinement_candidate_prompt = initial_h3_prompt
                 refinement_candidate_reasons = initial_h3_reasons
                 refinement_base = "initial"
-                max_refinement_attempts = 2 if target["minimax_h3_mode"] == "ref2va" else 1
+                best_candidate_prompt = initial_h3_prompt
+                best_candidate_reasons = initial_h3_reasons
+                best_candidate_rank = _minimax_h3_refinement_candidate_rank(
+                    initial_h3_prompt,
+                    initial_h3_reasons,
+                    parse_valid,
+                    salvage_warning,
+                )
+                best_candidate_attempt = 0
                 for refinement_index in range(max_refinement_attempts):
                     refinement_prompt = _build_minimax_h3_refinement_prompt(
                         working_context.user_prompt,
@@ -5900,7 +11285,35 @@ def _run_generation_packet(
                         target["minimax_h3_mode"],
                         str(media_metadata.get("minimax_h3_reference_manifest", "")),
                         strict_retry=refinement_index > 0,
+                        minimax_h3_shot_count=target["minimax_h3_shot_count"],
+                        native_prompt_only=native_h3_output,
+                        minimax_h3_dialogue_mode=target["minimax_h3_dialogue_mode"],
+                        minimax_h3_dialogue_line_count=target["minimax_h3_dialogue_line_count"],
+                        minimax_h3_dialogue_guidance=target["minimax_h3_dialogue_guidance"],
+                        minimax_h3_expected_subject_count=minimax_h3_expected_subject_count,
                     )
+                    if refinement_evidence_context:
+                        refinement_prompt = (
+                            f"{refinement_prompt}\n\nVERIFIED VISUAL EVIDENCE LEDGER (the sole visual evidence for this repair):\n"
+                            f"{refinement_evidence_context}"
+                        )
+                    if native_h3_output:
+                        refinement_ledger = (
+                            media_metadata.get("verified_grounding_ledger")
+                            if isinstance(
+                                media_metadata.get("verified_grounding_ledger"), dict
+                            )
+                            else {}
+                        )
+                        refinement_fact_ids = list(
+                            _eligible_grounding_fact_assets(refinement_ledger)
+                        )
+                        refinement_prompt = (
+                            f"{refinement_prompt}\n\nAfter the rewritten non_diegetic_music section, write one blank line and then exactly these two final machine lines. "
+                            "List only the available fact IDs whose reference-derived content the rewrite actually uses; the list must cover every required reference asset:\n"
+                            f"GROUNDING_EVIDENCE_REPORT_ID: {media_metadata.get('grounding_evidence_report_id', '')}\n"
+                            f"USED_GROUNDING_FACT_IDS: {','.join(refinement_fact_ids)}"
+                        )
                     if refinement_index == 0:
                         refinement_report["prompt_chars"] = len(refinement_prompt)
                     attempt_report = {
@@ -5913,19 +11326,27 @@ def _run_generation_packet(
                     try:
                         refinement_start = time.perf_counter()
                         try:
-                            refined_raw_output = _run_backend(
+                            refined_raw_output = _run_backend_for_packet(
                                 model_config,
                                 refinement_prompt,
                                 backend_media_context,
                                 int(max_new_tokens),
-                                node_id=node_id,
+                                node_id,
+                                backend_options,
+                                backend_results,
                             )
                         finally:
                             attempt_backend_seconds = time.perf_counter() - refinement_start
                             refinement_backend_seconds += attempt_backend_seconds
                             backend_seconds += attempt_backend_seconds
                             attempt_report["backend_seconds"] = round(attempt_backend_seconds, 3)
-                        refined_reasoning, refined_answer = _split_reasoning_and_answer(refined_raw_output)
+                        if native_h3_output:
+                            refined_answer = refined_raw_output
+                            refined_reasoning = ""
+                        else:
+                            refined_reasoning, refined_answer = (
+                                _split_reasoning_and_answer(refined_raw_output)
+                            )
                         refined_packet, refined_parse_valid, refined_salvage_warning = repair_or_salvage_prompt_packet(
                             refined_answer or refined_raw_output,
                             working_context,
@@ -5933,6 +11354,8 @@ def _run_generation_packet(
                             int(max_output_chars),
                             creativity_mode,
                             creative_strength,
+                            deterministic_transport_repair,
+                            native_h3_output,
                         )
                         refined_h3_prompt = str(refined_packet.get("minimax_h3_prompt", "") or "")
                         refined_h3_reasons = _minimax_h3_prompt_validation_reasons(
@@ -5943,15 +11366,186 @@ def _run_generation_packet(
                             int(max_output_chars),
                             target["minimax_h3_mode"],
                             str(media_metadata.get("minimax_h3_reference_manifest", "")),
+                            target["minimax_h3_shot_count"],
+                            target["minimax_h3_dialogue_mode"],
+                            target["minimax_h3_dialogue_line_count"],
+                            target["minimax_h3_dialogue_guidance"],
+                            minimax_h3_expected_subject_count,
                         )
+                        contract_patch_failed = False
+                        remaining_refinement_attempts = max_refinement_attempts - (
+                            refinement_index + 1
+                        )
+                        refined_reason_set = set(refined_h3_reasons)
+                        refined_contract_patch_preflight_reasons = (
+                            _minimax_h3_ref2va_contract_patch_feasibility_reasons(
+                                refined_h3_prompt,
+                                refined_h3_reasons,
+                                str(
+                                    media_metadata.get(
+                                        "minimax_h3_reference_manifest", ""
+                                    )
+                                ),
+                                media_metadata.get("verified_grounding_ledger")
+                                if isinstance(
+                                    media_metadata.get("verified_grounding_ledger"),
+                                    dict,
+                                )
+                                else {},
+                            )
+                            if target["minimax_h3_mode"] == "ref2va"
+                            and refined_reason_set
+                            and refined_reason_set.issubset(
+                                _MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS
+                            )
+                            else []
+                        )
+                        if (
+                            target["minimax_h3_mode"] == "ref2va"
+                            and refined_reason_set
+                            == {"minimax_h3_dialogue_speaker_invalid"}
+                            and not refined_contract_patch_preflight_reasons
+                        ):
+                            (
+                                deterministic_patched_prompt,
+                                deterministic_patch_report,
+                                deterministic_patch_accepted,
+                            ) = attempt_deterministic_ref2va_speaker_patch(
+                                refined_h3_prompt,
+                                refined_h3_reasons,
+                            )
+                            attempt_report[
+                                "deterministic_speaker_patch"
+                            ] = deterministic_patch_report
+                            refinement_report[
+                                "deterministic_speaker_patch"
+                            ] = deterministic_patch_report
+                            if deterministic_patch_accepted:
+                                refined_h3_prompt = deterministic_patched_prompt
+                                refined_packet["minimax_h3_prompt"] = (
+                                    deterministic_patched_prompt
+                                )
+                                refined_h3_reasons = []
+                                refined_reason_set = set()
+                                refined_metadata = (
+                                    refined_packet.get("metadata")
+                                    if isinstance(
+                                        refined_packet.get("metadata"), dict
+                                    )
+                                    else {}
+                                )
+                                refined_metadata.update(
+                                    {
+                                        "minimax_h3_ref2va_contract_patch_source": "deterministic_unique_subject_speaker_patch",
+                                        "minimax_h3_ref2va_contract_patch_operations": deterministic_patch_report.get(
+                                            "operations", []
+                                        ),
+                                        "minimax_h3_ref2va_contract_compiled_prompt_sha256": deterministic_patch_report.get(
+                                            "compiled_prompt_sha256", ""
+                                        ),
+                                    }
+                                )
+                                refined_packet["metadata"] = refined_metadata
+                        if (
+                            target["minimax_h3_mode"] == "ref2va"
+                            and refined_reason_set
+                            and refined_reason_set.issubset(
+                                _MINIMAX_H3_REF2VA_CONTRACT_LOCAL_REASONS
+                            )
+                            and "minimax_h3_ref_subject_definition_invalid"
+                            in refined_reason_set
+                            and remaining_refinement_attempts > 0
+                            and not refined_contract_patch_preflight_reasons
+                        ):
+                            (
+                                contract_patched_prompt,
+                                contract_patch_report,
+                                contract_patch_accepted,
+                            ) = attempt_ref2va_contract_patch(
+                                refined_h3_prompt,
+                                refined_h3_reasons,
+                                remaining_refinement_attempts,
+                            )
+                            attempt_report[
+                                "ref2va_contract_patch"
+                            ] = contract_patch_report
+                            refinement_report[
+                                "ref2va_contract_patch"
+                            ] = contract_patch_report
+                            if contract_patch_accepted:
+                                refined_h3_prompt = contract_patched_prompt
+                                refined_packet["minimax_h3_prompt"] = (
+                                    contract_patched_prompt
+                                )
+                                refined_h3_reasons = []
+                                refined_metadata = (
+                                    refined_packet.get("metadata")
+                                    if isinstance(
+                                        refined_packet.get("metadata"), dict
+                                    )
+                                    else {}
+                                )
+                                refined_metadata.update(
+                                    {
+                                        "minimax_h3_ref2va_contract_patch_source": "verified_ledger_host_compiled",
+                                        "minimax_h3_ref2va_contract_patch_operations": contract_patch_report.get(
+                                            "operations", []
+                                        ),
+                                        "minimax_h3_ref2va_contract_patch_output_sha256": contract_patch_report.get(
+                                            "output_sha256", ""
+                                        ),
+                                        "minimax_h3_ref2va_contract_compiled_prompt_sha256": contract_patch_report.get(
+                                            "compiled_prompt_sha256", ""
+                                        ),
+                                    }
+                                )
+                                refined_metadata["used_grounding_fact_ids"] = list(
+                                    dict.fromkeys(
+                                        [
+                                            *(
+                                                refined_metadata.get(
+                                                    "used_grounding_fact_ids", []
+                                                )
+                                                if isinstance(
+                                                    refined_metadata.get(
+                                                        "used_grounding_fact_ids"
+                                                    ),
+                                                    list,
+                                                )
+                                                else []
+                                            ),
+                                            *contract_patch_report.get(
+                                                "grounding_fact_ids", []
+                                            ),
+                                        ]
+                                    )
+                                )
+                                refined_packet["metadata"] = refined_metadata
+                            else:
+                                contract_patch_failed = True
                         attempt_report["parse_valid"] = bool(refined_parse_valid)
+                        if refined_salvage_warning:
+                            attempt_report["salvage_warning"] = refined_salvage_warning
                         attempt_report["candidate_reasons"] = refined_h3_reasons
+                        candidate_rank = _minimax_h3_refinement_candidate_rank(
+                            refined_h3_prompt,
+                            refined_h3_reasons,
+                            refined_parse_valid,
+                            refined_salvage_warning,
+                        )
+                        attempt_report["candidate_rank"] = list(candidate_rank)
                         refinement_report["candidate_reasons"] = refined_h3_reasons
-                        if refined_parse_valid and not refined_h3_reasons:
+                        refinement_report["last_candidate_reasons"] = refined_h3_reasons
+                        if refined_parse_valid and not refined_salvage_warning and not refined_h3_reasons:
                             initial_metadata = packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
                             refined_metadata = refined_packet.get("metadata") if isinstance(refined_packet.get("metadata"), dict) else {}
-                            if "observations" in initial_metadata and "observations" not in refined_metadata:
-                                refined_metadata["observations"] = initial_metadata["observations"]
+                            for preserved_key in (
+                                "observations",
+                                "grounding_evidence_report_id",
+                                "used_grounding_fact_ids",
+                            ):
+                                if preserved_key in initial_metadata and preserved_key not in refined_metadata:
+                                    refined_metadata[preserved_key] = initial_metadata[preserved_key]
                             refined_packet["metadata"] = refined_metadata
                             packet = refined_packet
                             raw_output = refined_raw_output
@@ -5968,14 +11562,29 @@ def _run_generation_packet(
                         attempt_report["accepted"] = False
                         attempt_report["rejected_candidate_prompt"] = rejected_prompt
                         refinement_report["rejected_candidate_prompt"] = rejected_prompt
+                        if candidate_rank < best_candidate_rank:
+                            best_candidate_prompt = refined_h3_prompt
+                            best_candidate_reasons = refined_h3_reasons
+                            best_candidate_rank = candidate_rank
+                            best_candidate_attempt = refinement_index + 1
+                            attempt_report["selected_as_retry_base"] = True
+                        if contract_patch_failed:
+                            break
                         if refinement_index + 1 >= max_refinement_attempts:
                             break
-                        refinement_candidate_prompt = initial_h3_prompt
-                        refinement_candidate_reasons = list(dict.fromkeys([*initial_h3_reasons, *refined_h3_reasons]))
-                        refinement_base = "initial"
+                        refinement_candidate_prompt = best_candidate_prompt
+                        refinement_candidate_reasons = best_candidate_reasons
+                        refinement_base = "initial" if best_candidate_attempt == 0 else f"attempt_{best_candidate_attempt}"
                         refinement_report["retry_attempted"] = True
                         refinement_report["retry_base"] = refinement_base
                     except Exception as refinement_exc:
+                        if (
+                            backend_options is not None
+                            and backend_options.fail_closed_telemetry
+                            and "visual_grounding_telemetry_error"
+                            in str(refinement_exc).lower()
+                        ):
+                            raise
                         attempt_report["error"] = str(refinement_exc)
                         refinement_report["error"] = str(refinement_exc)
                         _dg_log(
@@ -5984,6 +11593,10 @@ def _run_generation_packet(
                             refinement_exc,
                         )
                         break
+                if not refinement_report["accepted"]:
+                    refinement_report["candidate_reasons"] = best_candidate_reasons
+                    refinement_report["best_candidate_attempt"] = best_candidate_attempt
+                    refinement_report["best_candidate_rank"] = list(best_candidate_rank)
                 refinement_report["backend_seconds"] = round(refinement_backend_seconds, 3)
         if refinement_report:
             if not isinstance(packet.get("metadata"), dict):
@@ -5992,8 +11605,19 @@ def _run_generation_packet(
         postprocess_seconds = max(0.0, time.perf_counter() - postprocess_start - refinement_backend_seconds)
     except Exception as exc:
         fallback_reason = str(exc)
-        if model_config.backend == "transformers_inprocess":
-            _release_transformers_runtime()
+        if (
+            manage_unload
+            and model_config.backend == "transformers_inprocess"
+            and model_config.unload_policy != "unload_after_run"
+        ):
+            forced_unload_start = time.perf_counter()
+            try:
+                _release_transformers_runtime()
+            finally:
+                _director_metric_add(
+                    "model_unload_seconds",
+                    time.perf_counter() - forced_unload_start,
+                )
         if runtime_required:
             raise RuntimeError(f"DiffusionGemma runtime failed and runtime_required is true: {exc}") from exc
         postprocess_start = time.perf_counter()
@@ -6018,7 +11642,28 @@ def _run_generation_packet(
         packet.setdefault("metadata", {})["fallback_reason"] = fallback_reason
         postprocess_seconds = time.perf_counter() - postprocess_start
     finally:
-        _maybe_unload(model_config)
+        if manage_unload:
+            _maybe_unload(model_config)
+
+    if target["target_profile"] == "ltx":
+        current_ltx_prompt = _prompt_field_to_text(
+            packet.get("ltx_prompt", ""),
+            _clean_prompt_request_text(working_context.user_prompt),
+            int(max_output_chars),
+        )
+        repaired_ltx_prompt, voiceover_boundary_report = _repair_ltx_exact_voiceover_boundary(
+            current_ltx_prompt,
+            target["audio_guidance"],
+            int(max_output_chars),
+            audio_mode=target["audio_mode"],
+            request_text=working_context.user_prompt,
+        )
+        packet["ltx_prompt"] = repaired_ltx_prompt
+        if not isinstance(packet.get("metadata"), dict):
+            packet["metadata"] = {}
+        packet["metadata"]["ltx_exact_voiceover_boundary"] = voiceover_boundary_report
+        if voiceover_boundary_report.get("applied"):
+            packet["scene_segments"] = []
 
     total_seconds = time.perf_counter() - total_start
     final_json_preview = _json_dumps(packet)
@@ -6041,6 +11686,7 @@ def _run_generation_packet(
                 else _effective_duration_seconds(media_metadata, target["target_duration_seconds"])
             ),
             "ltx_style": target["ltx_style"],
+            "ltx_generation_mode_requested": target["ltx_generation_mode"],
             "ideogram_aspect_ratio": target["ideogram_aspect_ratio"],
             "ideogram_render_style": target["ideogram_render_style"],
             "ideogram_exact_text": target["ideogram_exact_text"],
@@ -6075,9 +11721,73 @@ def _run_generation_packet(
         metadata["minimax_h3_planning_duration_seconds"] = round(h3_duration, 3)
         metadata["minimax_h3_duration_advisory"] = _minimax_h3_duration_advisory(h3_duration)
         metadata["minimax_h3_mode"] = target["minimax_h3_mode"]
+        configured_shot_count = target["minimax_h3_shot_count"]
+        effective_shot_count = _minimax_h3_effective_shot_count(
+            working_context.user_prompt,
+            configured_shot_count,
+        )
+        metadata["minimax_h3_shot_count"] = configured_shot_count
+        metadata["minimax_h3_effective_shot_count"] = effective_shot_count
+        metadata["minimax_h3_shot_count_source"] = (
+            "target_profile"
+            if configured_shot_count != "auto"
+            else "user_prompt"
+            if effective_shot_count
+            else "model_auto"
+        )
+        dialogue_mode = target["minimax_h3_dialogue_mode"]
+        dialogue_line_count = target["minimax_h3_dialogue_line_count"]
+        actual_dialogue_line_count = _minimax_h3_dialogue_block_count(
+            str(packet.get("minimax_h3_prompt", "") or "")
+        )
+        metadata["minimax_h3_dialogue_mode"] = dialogue_mode
+        metadata["minimax_h3_dialogue_line_count"] = dialogue_line_count
+        metadata["minimax_h3_dialogue_contract_scope"] = (
+            "structural_presence_count_markup"
+        )
+        metadata["minimax_h3_dialogue_actual_line_count"] = actual_dialogue_line_count
+        dialogue_validation_reasons = _minimax_h3_prompt_validation_reasons(
+            str(packet.get("minimax_h3_prompt", "") or ""),
+            h3_duration,
+            working_context.user_prompt,
+            target["audio_mode"],
+            int(max_output_chars),
+            target["minimax_h3_mode"],
+            str(media_metadata.get("minimax_h3_reference_manifest", "")),
+            target["minimax_h3_shot_count"],
+            dialogue_mode,
+            dialogue_line_count,
+            target["minimax_h3_dialogue_guidance"],
+            minimax_h3_expected_subject_count,
+        )
+        metadata["minimax_h3_dialogue_contract_satisfied"] = not any(
+            reason in _MINIMAX_H3_DIALOGUE_LOCAL_REASONS
+            or reason == "minimax_h3_dialogue_audio_mode_conflict"
+            for reason in dialogue_validation_reasons
+        )
+        metadata["minimax_h3_dialogue_diagnostics"] = _minimax_h3_dialogue_diagnostics(
+            str(packet.get("minimax_h3_prompt", "") or ""),
+            target["minimax_h3_mode"],
+        )
+        if target["minimax_h3_dialogue_guidance"]:
+            metadata["minimax_h3_dialogue_guidance"] = target["minimax_h3_dialogue_guidance"]
         if target["minimax_h3_mode"] == "ref2va":
             metadata["minimax_h3_reference_tags"] = _minimax_h3_reference_tags(
                 str(media_metadata.get("minimax_h3_reference_manifest", ""))
+            )
+            actual_subject_count = _minimax_h3_ref2va_subject_count(
+                str(packet.get("minimax_h3_prompt", "") or "")
+            )
+            metadata["minimax_h3_expected_subject_count"] = (
+                minimax_h3_expected_subject_count
+            )
+            metadata["minimax_h3_actual_subject_count"] = actual_subject_count
+            metadata["minimax_h3_subject_count_contract_scope"] = (
+                "semantic_subject_definition_labels"
+            )
+            metadata["minimax_h3_subject_count_contract_satisfied"] = bool(
+                minimax_h3_expected_subject_count <= 0
+                or actual_subject_count == minimax_h3_expected_subject_count
             )
         requested_medium = _minimax_h3_requested_visual_medium(working_context.user_prompt)
         if requested_medium:
@@ -6121,14 +11831,1483 @@ def _run_generation_packet(
     )
     metadata["ready_for_generation"] = bool(ready_for_generation)
     metadata["blocked_reasons"] = blocked_reasons
-    metadata["claim_verification_passed"] = not any(
-        reason.startswith("metadata_only_")
-        or reason.startswith("visual_description_contradiction")
-        or reason.startswith("minimax_h3_")
-        for reason in blocked_reasons
+    guard_blocked, _guard_reasons, _guard_report = _strict_grounding_guard_block(
+        metadata
+    )
+    metadata["claim_verification_passed"] = bool(
+        not guard_blocked
+        and not any(
+            reason.startswith("metadata_only_")
+            or reason.startswith("visual_description_contradiction")
+            or reason.startswith("minimax_h3_")
+            or reason.startswith("ltx_")
+            for reason in blocked_reasons
+        )
     )
     packet["metadata"] = metadata
     return packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, metadata
+
+
+def _media_image_count(images: Any) -> int:
+    if images is None:
+        return 0
+    shape = getattr(images, "shape", None)
+    if shape is not None:
+        try:
+            return int(shape[0]) if len(shape) >= 4 else 1
+        except Exception:
+            pass
+    try:
+        return len(images)
+    except Exception:
+        return 1
+
+
+def _grounding_asset_registry(context: GemmaContext) -> dict[str, Any]:
+    return build_asset_registry(context.media_metadata, _media_image_count(context.images))
+
+
+def _audit_grounding_master_prompt(asset_registry: dict[str, Any]) -> str:
+    fact_limit = _strict_evidence_fact_limit(asset_registry)
+    return (
+        f"{DEFAULT_MASTER_PROMPT}\n\n"
+        f"GROUNDING GUARD AUDIT CONTRACT ({GROUNDING_LEDGER_SCHEMA_ID}): In the same final JSON object, add a "
+        "top-level grounding_ledger. Before writing any generator prompt, inspect every host-listed asset and separate "
+        "direct observations from inference and creative additions. The ledger must contain exactly schema, "
+        "analysis_status, observed_facts, inferred_facts, creative_additions, uncertainties, and "
+        "grounding_failure_reasons. Each observed fact contains exactly fact_id, claim, confidence, categories, "
+        "evidence, and optional typed_claims. Cite only the host asset/sample/frame/time values below. If visual "
+        "inspection fails or a refusal occurs, say so with analysis_status refused/transport_error/uncertain and do "
+        f"not fabricate observations. Limit observed facts to the {fact_limit} most useful facts. The host, not you, determines "
+        "the final status and overwrites supplied asset/status metadata. For every H3 Picture/Video fact, include at "
+        "least one declared category from that asset's host grounding_role_categories; never copy [dg:...] annotations "
+        "into a generator prompt. Typed-claim numeric values must be signed 64-bit integers; encode exact decimal "
+        "measurements as strings.\n"
+        f"Host asset registry: {_json_dumps(asset_registry)}"
+    )
+
+
+def _validate_audit_grounding_response(
+    result: BackendRunResult | None,
+    fallback_raw: str,
+    registry: dict[str, Any],
+    external_evidence_json: str,
+    final_text: str,
+) -> tuple[Any, str]:
+    """Extract and validate the ledger selected for an audit attempt."""
+
+    source_raw = str(
+        getattr(result, "decoded_text", "")
+        if result is not None
+        else fallback_raw
+    )
+    warning = ""
+    try:
+        _audit_reasoning, answer = _split_reasoning_and_answer(source_raw)
+        ledger = extract_grounding_ledger(answer or source_raw)
+    except GroundingLedgerError as exc:
+        ledger = {}
+        warning = str(exc)
+    validation = validate_grounding_ledger(
+        ledger,
+        registry,
+        external_evidence_json,
+        final_text=final_text or source_raw,
+    )
+    return validation, warning
+
+
+def _strict_evidence_fact_limit(asset_registry: dict[str, Any]) -> int:
+    registry_assets = asset_registry.get("assets", [])
+    visual_assets = [
+        asset
+        for asset in registry_assets
+        if isinstance(asset, dict) and asset.get("kind") in {"image", "video"}
+    ] if isinstance(registry_assets, list) else []
+    if len(visual_assets) == 1:
+        only_asset = visual_assets[0]
+        samples = only_asset.get("samples", [])
+        if only_asset.get("kind") == "image" and isinstance(samples, list) and len(samples) <= 1:
+            return 4
+    video_count = sum(asset.get("kind") == "video" for asset in visual_assets)
+    return max(4, min(8, len(visual_assets) * 2 + video_count * 2))
+
+
+def _strict_evidence_max_new_tokens(
+    max_new_tokens: int,
+    retry: bool = False,
+    evidence_token_budget: str = "auto",
+) -> int:
+    budget = str(evidence_token_budget or "auto").strip().lower()
+    if budget in EVIDENCE_TOKEN_BUDGETS and budget != "auto":
+        return int(budget)
+    return max(384, min(int(max_new_tokens), 1024 if retry else 768))
+
+
+def _strict_evidence_prompt(asset_registry: dict[str, Any], retry: bool = False) -> str:
+    fact_limit = _strict_evidence_fact_limit(asset_registry)
+    retry_instruction = (
+        "This is the one permitted focused retry. The previous ledger did not pass validation. Ignore all creative "
+        "intent and return the smallest sufficient asset-by-asset factual checklist. Keep every JSON object and array "
+        f"closed, and use no more than {fact_limit} observed facts. State only what is directly visible in the reduced "
+        "opening/middle/closing frame evidence."
+        if retry
+        else "Perform a factual evidence pass before any creative compilation."
+    )
+    registry_assets = asset_registry.get("assets", [])
+    first_asset = registry_assets[0] if isinstance(registry_assets, list) and registry_assets else {}
+    example_reference: dict[str, Any] = {
+        "asset_id": str(first_asset.get("asset_id", "image:1"))
+    }
+    first_samples = first_asset.get("samples", []) if isinstance(first_asset, dict) else []
+    if isinstance(first_samples, list) and first_samples:
+        first_sample = first_samples[0]
+        if isinstance(first_sample, dict):
+            for key in ("sample_ordinal", "source_frame_index", "timecode_seconds"):
+                if key in first_sample:
+                    example_reference[key] = first_sample[key]
+    role_categories = (
+        first_asset.get("grounding_role_categories", [])
+        if isinstance(first_asset, dict)
+        else []
+    )
+    example_category = (
+        str(role_categories[0])
+        if isinstance(role_categories, list) and role_categories
+        else "object"
+    )
+    example_ledger = {
+        "schema": GROUNDING_LEDGER_SCHEMA_ID,
+        "analysis_status": "grounded",
+        "observed_facts": [
+            {
+                "fact_id": "fact-1",
+                "claim": "directly visible fact",
+                "confidence": "high",
+                "categories": [example_category],
+                "evidence": [example_reference],
+                "typed_claims": [],
+            }
+        ],
+        "inferred_facts": [],
+        "creative_additions": [],
+        "uncertainties": [],
+        "grounding_failure_reasons": [],
+    }
+    return (
+        f"{retry_instruction}\n"
+        "Return one strict JSON object only: no Markdown fence, final-answer marker, prose prefix, reasoning, or trailing "
+        "text. Use exactly this root shape:\n"
+        f"{_json_dumps(example_ledger)}\n"
+        "Allowed confidence is high, medium, or low. Allowed categories are identity, appearance, object, count, "
+        "color, text, spatial, environment, lighting, action, motion, camera, composition, temporal, or other. Use "
+        "at least one high/medium observation for every required still. For a multi-frame video, cite distinct temporal "
+        "regions. For identity-plus-control, identity/appearance comes only from the still; action/motion or "
+        "camera/composition evidence comes only from the video. For every H3 Picture/Video fact, include at least one "
+        "declared category from that asset's authoritative grounding_role_categories. The [dg:...] role annotations are "
+        "host-only metadata and must never appear in observations or generator prompts. Never infer unseen content. If you cannot inspect an asset, "
+        "return uncertain or refused with empty/factually limited observations and explain why; this is safer than "
+        "guessing. Typed-claim numeric values must be signed 64-bit integers; encode exact decimal measurements as "
+        f"strings. Use no more than {fact_limit} observed facts total. Combine related visible attributes into one "
+        "claim with multiple categories, keep each claim at 24 words or fewer, cite one sufficient evidence reference "
+        "per still-image fact, and leave typed_claims empty unless a precise visible count or exact text requires one. "
+        "Completing and closing the strict JSON object takes priority over adding another fact.\n"
+        f"HOST ASSET REGISTRY (authoritative): {_json_dumps(asset_registry)}"
+    )
+
+
+def _strict_evidence_json_payload(
+    raw_output: str,
+    *,
+    repair_log: list[str] | None = None,
+) -> str:
+    """Accept strict evidence JSON with one bounded transport repair.
+
+    Native thinking wrappers are transport metadata. A duplicated root opening
+    brace is also safe to remove when the resulting value independently passes
+    the strict duplicate-key ledger parser. No ledger field, claim, citation,
+    category, status, or closing structure is synthesized here.
+    """
+
+    text = str(raw_output or "").strip()
+    if not text:
+        raise GroundingLedgerError("grounding evidence output is empty")
+
+    thinking_patterns = (
+        re.compile(r"\A<think>.*?</think>\s*", flags=re.IGNORECASE | re.DOTALL),
+        re.compile(
+            r"\A<\|thought\|>.*?<\|end_thought\|>\s*",
+            flags=re.IGNORECASE | re.DOTALL,
+        ),
+    )
+    consumed = True
+    while consumed:
+        consumed = False
+        for pattern in thinking_patterns:
+            match = pattern.match(text)
+            if match:
+                text = text[match.end() :].lstrip()
+                consumed = True
+                break
+
+    if not text.startswith("{"):
+        raise GroundingLedgerError(
+            "grounding evidence must be exact JSON without a conversational prefix"
+        )
+    try:
+        extract_grounding_ledger(text, allow_combined=False)
+        return text
+    except GroundingLedgerError as exact_error:
+        if not text.startswith("{{"):
+            raise
+        candidate = text[1:].lstrip()
+        try:
+            extract_grounding_ledger(candidate, allow_combined=False)
+        except GroundingLedgerError:
+            raise exact_error
+        if repair_log is not None:
+            repair_log.append("removed_extra_outer_open_brace")
+        return candidate
+
+
+def _slice_media_images(images: Any, positions: list[int]) -> Any:
+    if images is None:
+        return None
+    try:
+        import torch
+
+        if isinstance(images, torch.Tensor):
+            index = torch.tensor(positions, dtype=torch.long, device=images.device)
+            return images.index_select(0, index)
+    except Exception:
+        pass
+    try:
+        return images[positions]
+    except Exception:
+        return [images[index] for index in positions]
+
+
+def _focused_retry_context(context: GemmaContext) -> GemmaContext:
+    count = _media_image_count(context.images)
+    metadata = context.media_metadata.copy()
+    reference_count = _attached_reference_image_count(metadata)
+    reference_count = min(reference_count, count)
+    video_count = max(0, count - reference_count)
+    if video_count <= 3:
+        return GemmaContext(
+            user_prompt=context.user_prompt,
+            images=context.images,
+            source=context.source,
+            media_metadata=metadata,
+            visual_description=context.visual_description,
+            warnings=list(context.warnings),
+        )
+    relative_video_positions = list(dict.fromkeys([0, video_count // 2, video_count - 1]))
+    absolute_positions = list(range(reference_count)) + [
+        reference_count + position for position in relative_video_positions
+    ]
+    sampled_indices = metadata.get("sampled_indices")
+    if isinstance(sampled_indices, list):
+        metadata["sampled_indices"] = [
+            sampled_indices[position]
+            for position in relative_video_positions
+            if 0 <= position < len(sampled_indices)
+        ]
+    timecodes = metadata.get("sampled_timecodes_seconds")
+    if isinstance(timecodes, list):
+        metadata["sampled_timecodes_seconds"] = [
+            timecodes[position]
+            for position in relative_video_positions
+            if 0 <= position < len(timecodes)
+        ]
+    metadata["video_sampled_frame_count"] = len(relative_video_positions)
+    metadata["sampled_frame_count"] = len(absolute_positions)
+    metadata["grounding_retry_frame_reduction"] = {
+        "strategy": "opening_middle_closing",
+        "original_video_sample_count": video_count,
+        "selected_video_sample_ordinals": [position + 1 for position in relative_video_positions],
+    }
+    return GemmaContext(
+        user_prompt=context.user_prompt,
+        images=_slice_media_images(context.images, absolute_positions),
+        source=context.source,
+        media_metadata=metadata,
+        visual_description=context.visual_description,
+        warnings=list(context.warnings),
+    )
+
+
+def _telemetry_error_text(result: BackendRunResult | None) -> str:
+    if result is None or not isinstance(result.telemetry, dict):
+        return ""
+    errors = result.telemetry.get("errors")
+    errors = list(errors) if isinstance(errors, list) else []
+    existing_integrity_messages = {
+        str(item.get("message", ""))
+        for item in errors
+        if isinstance(item, dict)
+    }
+    for message in _telemetry_integrity_errors(result.telemetry):
+        if message not in existing_integrity_messages:
+            errors.append({"stage": "integrity", "message": message})
+    if not errors:
+        return ""
+    rendered: list[str] = []
+    for error in errors[:8]:
+        if isinstance(error, dict):
+            rendered.append(f"{error.get('stage', 'telemetry')}:{error.get('message', '')}")
+        else:
+            rendered.append(str(error))
+    return "; ".join(rendered)
+
+
+def _telemetry_refusal(result: BackendRunResult | None) -> bool:
+    if result is None or not isinstance(result.telemetry, dict):
+        return False
+    refusal = result.telemetry.get("refusal")
+    return bool(isinstance(refusal, dict) and refusal.get("detected"))
+
+
+def _trajectory_summary(results: list[BackendRunResult]) -> dict[str, Any]:
+    snapshots: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
+    for call_index, result in enumerate(results, start=1):
+        telemetry = result.telemetry if isinstance(result.telemetry, dict) else {}
+        call_snapshots = telemetry.get("snapshots") if isinstance(telemetry.get("snapshots"), list) else []
+        selected = call_snapshots if len(call_snapshots) <= 2 else [call_snapshots[0], call_snapshots[-1]]
+        for snapshot in selected:
+            if isinstance(snapshot, dict):
+                snapshots.append({"call": call_index, **copy.deepcopy(snapshot)})
+        calls.append(
+            {
+                "call": call_index,
+                "stage": result.stage,
+                "forward_count": int(telemetry.get("forward_count", 0) or 0),
+                "refusal": copy.deepcopy(telemetry.get("refusal", {})),
+                "errors": copy.deepcopy(telemetry.get("errors", [])),
+                "truncated": bool(telemetry.get("truncated")),
+            }
+        )
+    return {"calls": calls, "snapshots": snapshots, "truncated_to_first_final_per_call": True}
+
+
+def _grounding_report_id(ledger: dict[str, Any] | None, registry: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        {"ledger": ledger, "asset_registry": registry},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return "dggr-" + hashlib.sha256(canonical).hexdigest()[:20]
+
+
+_STRICT_COMPILER_STRUCTURAL_METADATA_KEYS = (
+    "source",
+    "duration_seconds",
+    "source_fps",
+    "sample_fps",
+    "frame_count",
+    "sampled_frame_count",
+    "video_sampled_frame_count",
+    "sampled_indices",
+    "sampled_timecodes_seconds",
+    "width",
+    "height",
+    "media_synthesis_mode",
+    "image_role",
+    "video_role",
+    "reference_image_count",
+    "reference_image_backend_attached",
+    "transformers_video_transport",
+    "minimax_h3_mode",
+    "minimax_h3_reference_manifest",
+    "minimax_h3_reference_tags",
+    "minimax_h3_expected_subject_count",
+    "minimax_h3_reference_image_batch_count",
+    "minimax_h3_reference_video_attached_for_analysis",
+)
+
+
+def _strict_compiler_metadata(
+    context: GemmaContext,
+    verified_ledger: dict[str, Any],
+    evidence_report_id: str,
+    transport: dict[str, Any],
+    asset_registry: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a ledger-only compiler context from host-owned structural fields."""
+
+    original = context.media_metadata if isinstance(context.media_metadata, dict) else {}
+    metadata = {
+        key: copy.deepcopy(original[key])
+        for key in _STRICT_COMPILER_STRUCTURAL_METADATA_KEYS
+        if key in original
+    }
+    metadata["source"] = str(original.get("source", context.source or "none"))
+    if "minimax_h3_reference_manifest" in metadata:
+        metadata["minimax_h3_reference_manifest"] = _strip_grounding_role_annotations(
+            str(metadata["minimax_h3_reference_manifest"])
+        )
+    if "media_synthesis_mode" in metadata:
+        metadata["media_synthesis_mode"] = _normalize_media_synthesis_mode(
+            metadata["media_synthesis_mode"]
+        )
+        metadata["synthesis_contract"] = _synthesis_contract_text(metadata)
+    metadata.update(
+        {
+            "verified_grounding_ledger": copy.deepcopy(verified_ledger),
+            "grounding_evidence_report_id": str(evidence_report_id),
+            "pixel_tensor_present": False,
+            "pixels_sent_to_backend": False,
+            "pixel_transport_confirmed": bool(transport.get("pixel_transport_confirmed")),
+            "visual_grounding_mode": "verified_ledger",
+            "grounding_required_asset_ids": [
+                str(asset.get("asset_id"))
+                for asset in asset_registry.get("assets", [])
+                if isinstance(asset, dict)
+                and asset.get("asset_id")
+                and asset.get("required_for_grounding", True)
+            ],
+        }
+    )
+    return metadata
+
+
+def _eligible_grounding_fact_assets(
+    ledger: dict[str, Any],
+) -> dict[str, set[str]]:
+    result: dict[str, set[str]] = {}
+    for fact in ledger.get("observed_facts", []):
+        if not isinstance(fact, dict) or fact.get("confidence") not in {"high", "medium"}:
+            continue
+        fact_id = fact.get("fact_id")
+        evidence = fact.get("evidence")
+        if not isinstance(fact_id, str) or not isinstance(evidence, list):
+            continue
+        asset_ids = {
+            str(reference.get("asset_id"))
+            for reference in evidence
+            if isinstance(reference, dict) and reference.get("asset_id")
+        }
+        if asset_ids:
+            result[fact_id] = asset_ids
+    return result
+
+
+def _validated_compiler_provenance(
+    packet_metadata: Any,
+    evidence_report_id: str,
+    available_fact_ids: list[str],
+    fact_assets_by_id: dict[str, set[str]] | None = None,
+    required_asset_ids: list[str] | None = None,
+) -> list[str]:
+    if not isinstance(packet_metadata, dict):
+        raise GroundingLedgerError(
+            "visual_grounding_schema_invalid:compiler_metadata_missing"
+        )
+    if packet_metadata.get("grounding_evidence_report_id") != evidence_report_id:
+        raise GroundingLedgerError(
+            "visual_grounding_schema_invalid:compiler_evidence_report_id_missing_or_mismatch"
+        )
+    declared = packet_metadata.get("used_grounding_fact_ids")
+    if (
+        not isinstance(declared, list)
+        or not declared
+        or any(not isinstance(item, str) or not item for item in declared)
+        or len(set(declared)) != len(declared)
+    ):
+        raise GroundingLedgerError(
+            "visual_grounding_schema_invalid:compiler_used_fact_ids_invalid"
+        )
+    unknown = sorted(set(declared) - set(available_fact_ids))
+    if unknown:
+        raise GroundingLedgerError(
+            "visual_grounding_schema_invalid:compiler_used_fact_ids_unknown:"
+            + ",".join(unknown)
+        )
+    if fact_assets_by_id is not None and required_asset_ids is not None:
+        used_assets = {
+            asset_id
+            for fact_id in declared
+            for asset_id in fact_assets_by_id.get(fact_id, set())
+        }
+        missing_assets = sorted(set(required_asset_ids) - used_assets)
+        if missing_assets:
+            raise GroundingLedgerError(
+                "visual_grounding_schema_invalid:compiler_fact_coverage_missing_assets:"
+                + ",".join(missing_assets)
+            )
+    return list(declared)
+
+
+def _grounding_forward_count(results: list[BackendRunResult]) -> int:
+    return sum(
+        int(result.telemetry.get("forward_count", 0) or 0)
+        for result in results
+        if isinstance(result.telemetry, dict)
+    )
+
+
+def _grounding_timings(results: list[BackendRunResult]) -> dict[str, Any]:
+    return {
+        "calls": [
+            {
+                "stage": result.stage,
+                "input_token_count": int(result.input_tokens),
+                "generated_token_count": int(result.generated_tokens),
+                "generated_character_count": int(result.generated_characters),
+                **copy.deepcopy(result.timing),
+            }
+            for result in results
+        ],
+        "total_backend_seconds": round(
+            sum(_safe_float(result.timing.get("total_seconds"), 0.0) for result in results),
+            6,
+        ),
+        "total_generated_token_count": sum(int(result.generated_tokens) for result in results),
+        "total_generated_character_count": sum(int(result.generated_characters) for result in results),
+    }
+
+
+def _grounding_effective_sampling(
+    results: list[BackendRunResult],
+    guard: GroundingGuardConfig,
+    model_config: RuntimeConfig,
+    *,
+    guarded_attempted: bool,
+) -> dict[str, Any]:
+    calls = [
+        {"stage": result.stage, **copy.deepcopy(result.effective_sampling)}
+        for result in results
+        if isinstance(result.effective_sampling, dict) and result.effective_sampling
+    ]
+    if calls:
+        effective = copy.deepcopy(calls[0])
+        effective["sampling_started"] = True
+        effective["call_count"] = len(calls)
+        effective["calls"] = calls
+        return effective
+    if guarded_attempted:
+        effective = guard.sampling_settings
+        effective["profile"] = guard.sampling_profile
+        effective["sampling_started"] = False
+        return effective
+    denoising_steps = os.environ.get("DG_MAX_DENOISING_STEPS", "").strip()
+    return {
+        "profile": "legacy_scalar_temperature",
+        "backend": model_config.backend,
+        "temperature": model_config.temperature,
+        "max_denoising_steps": int(denoising_steps) if denoising_steps.isdigit() else None,
+        "sampling_started": True,
+    }
+
+
+def _blocked_grounding_packet(
+    target_config: TargetProfileConfig | dict[str, Any],
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    target = _target_profile_config_to_dict(target_config)
+    return {
+        "ltx_prompt": "",
+        "ideogram_prompt": "",
+        "minimax_h3_prompt": "",
+        "negative_prompt": "",
+        "scene_segments": [],
+        "metadata": {
+            "target_profile": target["target_profile"],
+            "ready_for_generation": False,
+            "blocked_reasons": list(report.get("blocked_reasons", ["visual_grounding_unverified"])),
+            "grounding_guard": report,
+        },
+    }
+
+
+def _attach_grounding_report(
+    packet: dict[str, Any],
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    metadata = packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
+    metadata["grounding_guard"] = report
+    metadata["grounding_status"] = str(report.get("analysis_status", "uncertain"))
+    media = metadata.get("media") if isinstance(metadata.get("media"), dict) else None
+    transport = report.get("transport") if isinstance(report.get("transport"), dict) else {}
+    if (
+        media is not None
+        and not transport.get("not_applicable")
+        and "pixel_transport_confirmed" in transport
+    ):
+        confirmed = bool(transport.get("pixel_transport_confirmed"))
+        media["pixel_transport_confirmed"] = confirmed
+        media["pixels_sent_to_backend"] = confirmed
+    packet["metadata"] = metadata
+    return metadata
+
+
+def _trace_output_root() -> Path:
+    try:
+        import folder_paths
+
+        return Path(folder_paths.get_output_directory())
+    except Exception:
+        return Path(__file__).resolve().parents[2] / "output"
+
+
+def _trace_asset_hashes(context: GemmaContext, registry: dict[str, Any]) -> dict[str, str]:
+    if context.images is None:
+        return {}
+    hashes: dict[str, str] = {}
+    for asset in registry.get("assets", []):
+        if not isinstance(asset, dict):
+            continue
+        digest = hashlib.sha256()
+        for position in asset.get("tensor_batch_positions", []):
+            try:
+                sample = context.images[int(position)]
+                if hasattr(sample, "detach"):
+                    sample = sample.detach().cpu().contiguous()
+                if hasattr(sample, "numpy"):
+                    digest.update(sample.numpy().tobytes())
+                else:
+                    digest.update(repr(sample).encode("utf-8"))
+            except Exception as exc:
+                digest.update(f"hash-error:{exc}".encode("utf-8"))
+        hashes[str(asset.get("asset_id", "unknown"))] = digest.hexdigest()
+    return hashes
+
+
+def _maybe_save_grounding_trace(
+    config: GroundingGuardConfig,
+    report: dict[str, Any],
+    context: GemmaContext,
+    registry: dict[str, Any],
+    evidence_responses: list[str],
+    compiler_response: str,
+    backend_results: list[BackendRunResult],
+    model_config: RuntimeConfig,
+) -> tuple[dict[str, Any], str]:
+    if not config.save_detailed_trace:
+        return report, ""
+    try:
+        trace = {
+            "schema": "dg-grounding-trace/1",
+            "report": report,
+            "asset_hashes_sha256": _trace_asset_hashes(context, registry),
+            "raw_probe_responses": list(evidence_responses),
+            "raw_compiler_response": compiler_response,
+            "raw_stage_responses": [
+                {
+                    "stage": item.stage,
+                    "decoded_text": item.decoded_text,
+                }
+                for item in backend_results
+            ],
+            "detailed_trajectory": [copy.deepcopy(item.telemetry) for item in backend_results],
+            "transport": [copy.deepcopy(item.transport) for item in backend_results],
+            "environment": {
+                "backend": model_config.backend,
+                "model_path": model_config.model_path,
+                "model_revision": model_config.status.get("_commit_hash", ""),
+                "transformers_version": model_config.status.get("transformers_version", ""),
+                "quantization": model_config.quantization,
+            },
+            "timings": _grounding_timings(backend_results),
+        }
+        path = persist_grounding_trace(
+            trace,
+            _trace_output_root(),
+            config.trace_subfolder,
+        )
+        updated = copy.deepcopy(report)
+        updated["saved_trace_path"] = str(path)
+        return compact_grounding_report(updated), ""
+    except Exception as exc:
+        updated = copy.deepcopy(report)
+        warnings = updated.get("warnings") if isinstance(updated.get("warnings"), list) else []
+        warnings.append(f"Grounding trace was not saved: {exc}")
+        updated["warnings"] = list(dict.fromkeys(warnings))
+        return compact_grounding_report(updated), str(exc)
+
+
+def _run_generation_packet(
+    model_config: RuntimeConfig,
+    gemma_context: GemmaContext,
+    target_config: TargetProfileConfig | dict[str, Any],
+    master_prompt: str = DEFAULT_MASTER_PROMPT,
+    runtime_required: bool = False,
+    max_new_tokens: int = 768,
+    max_output_chars: int = 8000,
+    creativity_mode: str = "editorial",
+    creative_strength: float = 0.6,
+    thinking_mode: str = "off",
+    node_id: str | None = None,
+    grounding_guard_config: GroundingGuardConfig | dict[str, Any] | str | None = None,
+) -> tuple[dict[str, Any], str, str, str, bool, str, dict[str, Any]]:
+    """Grounding-aware wrapper around the frozen legacy packet generator."""
+
+    guard = normalize_grounding_guard_config(grounding_guard_config)
+    context = gemma_context if isinstance(gemma_context, GemmaContext) else _gemma_context_from_media("")
+    registry = _grounding_asset_registry(context)
+    media_present = bool(registry.get("expected_image_count"))
+
+    if guard.mode == "off":
+        result = _run_generation_packet_legacy(
+            model_config,
+            context,
+            target_config,
+            master_prompt,
+            runtime_required,
+            max_new_tokens,
+            max_output_chars,
+            creativity_mode,
+            creative_strength,
+            thinking_mode,
+            node_id=node_id,
+        )
+        packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, _metadata = result
+        decision = decide_grounding_guard(
+            guard,
+            None,
+            media_present=media_present,
+            transport_confirmed=False,
+        )
+        report = build_grounding_report(
+            guard,
+            registry,
+            decision,
+            effective_sampling=_grounding_effective_sampling(
+                [], guard, model_config, guarded_attempted=False
+            ),
+        )
+        metadata = _attach_grounding_report(packet, report)
+        return packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, metadata
+
+    backend_results: list[BackendRunResult] = []
+    call_budget = BackendCallBudget(max_calls=4)
+    evidence_responses: list[str] = []
+    compiler_response = ""
+    declared_visual_asset_ids = [
+        str(asset_id)
+        for asset_id in registry.get("declared_visual_asset_ids", [])
+        if isinstance(asset_id, str) and asset_id
+    ]
+    unattached_declared_asset_ids = [
+        str(asset_id)
+        for asset_id in registry.get("unattached_declared_visual_asset_ids", [])
+        if isinstance(asset_id, str) and asset_id
+    ]
+    unexpected_attached_asset_ids = [
+        str(asset_id)
+        for asset_id in registry.get("unexpected_attached_visual_asset_ids", [])
+        if isinstance(asset_id, str) and asset_id
+    ]
+    declared_attachment_mismatch = (
+        str(registry.get("minimax_h3_mode", "")) == "ref2va"
+        and bool(unattached_declared_asset_ids or unexpected_attached_asset_ids)
+    )
+    declared_transport_failure = {
+        "not_applicable": False,
+        "pixel_transport_confirmed": False,
+        "expected_asset_count": len(declared_visual_asset_ids),
+        "processor_observed_asset_count": len(registry.get("assets", [])),
+        "mismatch_reasons": [
+            *(
+                [
+                    "declared_visual_assets_not_attached:"
+                    + ",".join(unattached_declared_asset_ids)
+                ]
+                if unattached_declared_asset_ids
+                else []
+            ),
+            *(
+                [
+                    "attached_visual_assets_not_declared:"
+                    + ",".join(unexpected_attached_asset_ids)
+                ]
+                if unexpected_attached_asset_ids
+                else []
+            ),
+        ],
+    }
+    try:
+        if guard.mode == "strict" and declared_attachment_mismatch:
+            decision = decide_grounding_guard(
+                guard,
+                None,
+                media_present=True,
+                transport_confirmed=False,
+            )
+            report = build_grounding_report(
+                guard,
+                registry,
+                decision,
+                transport=declared_transport_failure,
+                attempt_count=0,
+                retry_reasons=("declared_visual_asset_attachment_mismatch",),
+                warnings=registry.get("warnings", []),
+                effective_sampling=_grounding_effective_sampling(
+                    [], guard, model_config, guarded_attempted=True
+                ),
+            )
+            report["model_call_count"] = 0
+            report = compact_grounding_report(report)
+            packet = _blocked_grounding_packet(target_config, report)
+            return (
+                packet,
+                "",
+                "",
+                "visual_transport_error:declared_visual_asset_attachment_mismatch",
+                False,
+                "",
+                packet["metadata"],
+            )
+
+        if not media_present:
+            packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, _metadata = (
+                _run_generation_packet_legacy(
+                    model_config,
+                    context,
+                    target_config,
+                    master_prompt,
+                    runtime_required,
+                    max_new_tokens,
+                    max_output_chars,
+                    creativity_mode,
+                    creative_strength,
+                    thinking_mode,
+                    node_id=node_id,
+                    manage_unload=False,
+                )
+            )
+            decision = decide_grounding_guard(
+                guard,
+                None,
+                media_present=bool(declared_visual_asset_ids),
+                transport_confirmed=False,
+            )
+            report = build_grounding_report(
+                guard,
+                registry,
+                decision,
+                transport=(
+                    declared_transport_failure
+                    if declared_visual_asset_ids
+                    else {"not_applicable": True}
+                ),
+                warnings=registry.get("warnings", []),
+                effective_sampling=_grounding_effective_sampling(
+                    [], guard, model_config, guarded_attempted=False
+                ),
+            )
+            metadata = _attach_grounding_report(packet, report)
+            return packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, metadata
+
+        if guard.mode == "audit":
+            audit_retry_reasons: list[str] = []
+            audit_attempt_count = 1
+            audit_result_index = 0
+            audit_options = BackendRunOptions(
+                sampling_profile=guard.sampling_profile,
+                thinking_mode=_normalize_thinking_mode(thinking_mode),
+                seed=guard.seed,
+                enable_telemetry=True,
+                require_transport=False,
+                fail_closed_telemetry=False,
+                visual_first=True,
+                asset_registry=registry,
+                call_budget=call_budget,
+                stage="audit_director",
+            )
+            packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, _metadata = (
+                _run_generation_packet_legacy(
+                    model_config,
+                    context,
+                    target_config,
+                    _audit_grounding_master_prompt(registry),
+                    runtime_required,
+                    max_new_tokens,
+                    max_output_chars,
+                    creativity_mode,
+                    creative_strength,
+                    thinking_mode,
+                    node_id=node_id,
+                    backend_options=audit_options,
+                    backend_results=backend_results,
+                    manage_unload=False,
+                    deterministic_transport_repair=True,
+                )
+            )
+            audit_target = _target_profile_config_to_dict(target_config)
+            audit_evidence_result = backend_results[0] if backend_results else None
+            validation, validation_warning = _validate_audit_grounding_response(
+                audit_evidence_result,
+                raw_output,
+                registry,
+                guard.external_evidence_json,
+                raw_output,
+            )
+            retry_reason = ""
+            if not parse_valid or bool(salvage_warning):
+                retry_reason = "audit_retry:prompt_packet_was_not_strict_json"
+            elif not validation.schema_valid:
+                retry_reason = "audit_retry:grounding_ledger_schema_invalid"
+            if (
+                audit_target["target_profile"] in {"ltx", "minimax_h3"}
+                and guard.retry_on_uncertain
+                and bool(retry_reason)
+                and call_budget.attempted_calls < call_budget.max_calls
+            ):
+                audit_retry_reasons.append(retry_reason)
+                audit_retry_options = copy.copy(audit_options)
+                audit_retry_options.stage = "audit_director_retry"
+                audit_result_index = len(backend_results)
+                audit_attempt_count += 1
+                (
+                    packet,
+                    raw_output,
+                    reasoning_text,
+                    fallback_reason,
+                    parse_valid,
+                    salvage_warning,
+                    _metadata,
+                ) = _run_generation_packet_legacy(
+                    model_config,
+                    context,
+                    target_config,
+                    _audit_grounding_master_prompt(registry),
+                    runtime_required,
+                    max_new_tokens,
+                    max_output_chars,
+                    creativity_mode,
+                    creative_strength,
+                    thinking_mode,
+                    node_id=node_id,
+                    backend_options=audit_retry_options,
+                    backend_results=backend_results,
+                    manage_unload=False,
+                    deterministic_transport_repair=True,
+                )
+            audit_evidence_result = (
+                backend_results[audit_result_index]
+                if len(backend_results) > audit_result_index
+                else (backend_results[-1] if backend_results else None)
+            )
+            grounding_validation_start = time.perf_counter()
+            validation, validation_warning = _validate_audit_grounding_response(
+                audit_evidence_result,
+                raw_output,
+                registry,
+                guard.external_evidence_json,
+                raw_output,
+            )
+            transport = audit_evidence_result.transport if audit_evidence_result is not None else {}
+            telemetry_error = "; ".join(
+                item
+                for item in (_telemetry_error_text(result) for result in backend_results)
+                if item
+            )
+            telemetry_refusal = any(_telemetry_refusal(result) for result in backend_results)
+            decision = decide_grounding_guard(
+                guard,
+                validation,
+                media_present=True,
+                transport_confirmed=bool(transport.get("pixel_transport_confirmed")),
+                telemetry_error=telemetry_error,
+                telemetry_refusal=telemetry_refusal,
+            )
+            _director_metric_add(
+                "grounding_validation_seconds",
+                time.perf_counter() - grounding_validation_start,
+            )
+            report = build_grounding_report(
+                guard,
+                registry,
+                decision,
+                validation,
+                transport=transport,
+                trajectory_summary=_trajectory_summary(backend_results),
+                attempt_count=audit_attempt_count,
+                retry_reasons=audit_retry_reasons,
+                timings=_grounding_timings(backend_results),
+                forward_call_count=_grounding_forward_count(backend_results),
+                warnings=([validation_warning] if validation_warning else []),
+                effective_sampling=_grounding_effective_sampling(
+                    backend_results, guard, model_config, guarded_attempted=True
+                ),
+                verification_level=(
+                    "transport+structured_self_report+external_evidence"
+                    if validation.accepted_external_claim_count > 0
+                    else "transport+structured_self_report"
+                ),
+            )
+            report["evidence_report_id"] = _grounding_report_id(validation.ledger, registry)
+            # The budget is authoritative in production.  Keeping the observed
+            # detailed-result count as a lower bound also makes reporting robust
+            # to injected/custom backends that append results without claiming
+            # the shared budget themselves.
+            report["model_call_count"] = max(
+                call_budget.attempted_calls,
+                len(backend_results),
+            )
+            report = compact_grounding_report(report)
+            packet.pop("grounding_ledger", None)
+            report, _trace_error = _maybe_save_grounding_trace(
+                guard,
+                report,
+                context,
+                registry,
+                [
+                    result.decoded_text
+                    for result in backend_results
+                    if result.stage in {"audit_director", "audit_director_retry"}
+                ],
+                raw_output,
+                backend_results,
+                model_config,
+            )
+            metadata = _attach_grounding_report(packet, report)
+            return packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, metadata
+
+        # Strict mode: evidence from pixels first, then a pixel-free compiler.
+        retry_reasons: list[str] = []
+        validation = None
+        decision = None
+        transport: dict[str, Any] = {}
+        telemetry_error = ""
+        final_registry = registry
+        final_evidence_context = context
+        attempts_used = 0
+        evidence_transport_repairs: list[dict[str, Any]] = []
+        max_attempts = 2 if guard.retry_on_uncertain else 1
+        for attempt_index in range(max_attempts):
+            attempt_context = context if attempt_index == 0 else _focused_retry_context(context)
+            attempt_registry = _grounding_asset_registry(attempt_context)
+            final_registry = attempt_registry
+            final_evidence_context = attempt_context
+            attempt_options = BackendRunOptions(
+                sampling_profile=guard.sampling_profile,
+                thinking_mode=_normalize_thinking_mode(thinking_mode),
+                seed=(guard.seed + attempt_index) & ((1 << 64) - 1),
+                enable_telemetry=True,
+                require_transport=True,
+                fail_closed_telemetry=True,
+                visual_first=True,
+                asset_registry=attempt_registry,
+                call_budget=call_budget,
+                stage=f"evidence_attempt_{attempt_index + 1}",
+            )
+            attempts_used += 1
+            try:
+                call_budget.claim()
+                result = _run_backend_detailed(
+                    model_config,
+                    _strict_evidence_prompt(attempt_registry, retry=attempt_index > 0),
+                    _media_context_from_gemma_context(attempt_context),
+                    _strict_evidence_max_new_tokens(
+                        int(max_new_tokens),
+                        retry=attempt_index > 0,
+                        evidence_token_budget=guard.evidence_token_budget,
+                    ),
+                    attempt_options,
+                    node_id=node_id,
+                )
+                result.stage = attempt_options.stage
+                backend_results.append(result)
+                evidence_responses.append(result.decoded_text)
+                transport = result.transport
+                telemetry_error = _telemetry_error_text(result)
+                grounding_validation_start = time.perf_counter()
+                try:
+                    attempt_transport_repairs: list[str] = []
+                    evidence_answer = _strict_evidence_json_payload(
+                        result.decoded_text,
+                        repair_log=attempt_transport_repairs,
+                    )
+                    if attempt_transport_repairs:
+                        evidence_transport_repairs.append(
+                            {
+                                "attempt": attempt_index + 1,
+                                "repairs": list(attempt_transport_repairs),
+                            }
+                        )
+                    ledger = extract_grounding_ledger(
+                        evidence_answer,
+                        allow_combined=False,
+                    )
+                    extraction_error = ""
+                except GroundingLedgerError as exc:
+                    ledger = {}
+                    extraction_error = str(exc)
+                validation = validate_grounding_ledger(
+                    ledger,
+                    attempt_registry,
+                    guard.external_evidence_json,
+                    final_text=result.decoded_text,
+                )
+                decision = decide_grounding_guard(
+                    guard,
+                    validation,
+                    media_present=True,
+                    transport_confirmed=bool(transport.get("pixel_transport_confirmed")),
+                    telemetry_error=telemetry_error,
+                    telemetry_refusal=_telemetry_refusal(result),
+                )
+                _director_metric_add(
+                    "grounding_validation_seconds",
+                    time.perf_counter() - grounding_validation_start,
+                )
+                if not decision.would_block:
+                    break
+                specific = decision.blocked_reasons[-1] if decision.blocked_reasons else "visual_grounding_unverified"
+                if extraction_error:
+                    retry_reasons.append(f"{specific}:{extraction_error}")
+                else:
+                    retry_reasons.append(specific)
+                if specific in {"visual_transport_error", "visual_grounding_telemetry_error"}:
+                    break
+            except VisualTransportError as exc:
+                transport = exc.transport
+                retry_reasons.append("visual_transport_error")
+                decision = decide_grounding_guard(
+                    guard,
+                    None,
+                    media_present=True,
+                    transport_confirmed=False,
+                )
+                break
+            except Exception as exc:
+                message = str(exc)
+                if "visual_grounding_telemetry_error" in message:
+                    telemetry_error = message
+                    retry_reasons.append("visual_grounding_telemetry_error")
+                    decision = decide_grounding_guard(
+                        guard,
+                        validation,
+                        media_present=True,
+                        transport_confirmed=bool(transport.get("pixel_transport_confirmed")),
+                        telemetry_error=telemetry_error,
+                    )
+                    break
+                else:
+                    retry_reasons.append(f"visual_grounding_uncertain:{message}")
+                    decision = GroundingGuardDecision(
+                        mode="strict",
+                        analysis_status="uncertain",
+                        decision="block",
+                        would_block=True,
+                        blocked_reasons=(
+                            "visual_grounding_unverified",
+                            "visual_grounding_uncertain",
+                        ),
+                        warnings=(f"evidence_backend_failure:{message}",),
+                    )
+
+        if decision is None:
+            decision = decide_grounding_guard(
+                guard,
+                validation,
+                media_present=True,
+                transport_confirmed=bool(transport.get("pixel_transport_confirmed")),
+                telemetry_error=telemetry_error,
+            )
+
+        evidence_report_id = _grounding_report_id(
+            validation.ledger if validation is not None else None,
+            final_registry,
+        )
+        report = build_grounding_report(
+            guard,
+            final_registry,
+            decision,
+            validation,
+            transport=transport,
+            trajectory_summary=_trajectory_summary(backend_results),
+            attempt_count=attempts_used,
+            retry_reasons=retry_reasons,
+            timings=_grounding_timings(backend_results),
+            forward_call_count=_grounding_forward_count(backend_results),
+            effective_sampling=_grounding_effective_sampling(
+                backend_results, guard, model_config, guarded_attempted=True
+            ),
+            verification_level=(
+                "transport+structured_self_report+external_evidence"
+                if validation is not None and validation.accepted_external_claim_count > 0
+                else "transport+structured_self_report"
+            ),
+        )
+        report["evidence_report_id"] = evidence_report_id
+        report["model_call_count"] = call_budget.attempted_calls
+        if evidence_transport_repairs:
+            report["evidence_transport_repairs"] = evidence_transport_repairs
+        if attempts_used > 1:
+            report["initial_asset_registry"] = registry
+        report = compact_grounding_report(report)
+
+        if decision.would_block or validation is None or not validation.grounded:
+            report, _trace_error = _maybe_save_grounding_trace(
+                guard,
+                report,
+                final_evidence_context,
+                final_registry,
+                evidence_responses,
+                "",
+                backend_results,
+                model_config,
+            )
+            packet = _blocked_grounding_packet(target_config, report)
+            metadata = packet["metadata"]
+            raw_output = evidence_responses[-1] if evidence_responses else ""
+            return packet, raw_output, "", "", False, "", metadata
+
+        verified_ledger = copy.deepcopy(validation.ledger or {})
+        fact_assets_by_id = _eligible_grounding_fact_assets(verified_ledger)
+        fact_ids = list(fact_assets_by_id)
+        required_asset_ids = [
+            str(asset.get("asset_id"))
+            for asset in final_registry.get("assets", [])
+            if isinstance(asset, dict)
+            and asset.get("asset_id")
+            and asset.get("required_for_grounding", True)
+        ]
+        compiler_metadata = _strict_compiler_metadata(
+            context,
+            verified_ledger,
+            evidence_report_id,
+            transport,
+            final_registry,
+        )
+        compiler_context = GemmaContext(
+            user_prompt=context.user_prompt,
+            images=None,
+            source=context.source,
+            media_metadata=compiler_metadata,
+            visual_description="",
+            warnings=[],
+        )
+        used_fact_ids: list[str] = []
+        compiler_response = ""
+        native_h3_compiler = (
+            _target_profile_config_to_dict(target_config)["target_profile"]
+            == "minimax_h3"
+        )
+        try:
+            compiler_attempt_index = 0
+            while True:
+                compiler_options = BackendRunOptions(
+                    sampling_profile=guard.sampling_profile,
+                    thinking_mode=_normalize_thinking_mode(thinking_mode),
+                    # The shared call ordinal is added by _run_backend_for_packet;
+                    # keep the base stable so a retry receives the next adjacent seed.
+                    seed=(guard.seed + 1000) & ((1 << 64) - 1),
+                    enable_telemetry=True,
+                    require_transport=False,
+                    fail_closed_telemetry=True,
+                    visual_first=True,
+                    asset_registry=build_asset_registry({}, 0),
+                    call_budget=call_budget,
+                    stage="compiler" if compiler_attempt_index == 0 else "compiler_retry",
+                )
+                remaining_repairs = max(
+                    0, call_budget.max_calls - call_budget.attempted_calls - 1
+                )
+                packet, compiler_response, reasoning_text, fallback_reason, parse_valid, salvage_warning, _metadata = (
+                    _run_generation_packet_legacy(
+                        model_config,
+                        compiler_context,
+                        target_config,
+                        master_prompt,
+                        True,
+                        max_new_tokens,
+                        max_output_chars,
+                        creativity_mode,
+                        creative_strength,
+                        thinking_mode,
+                        node_id=node_id,
+                        backend_options=compiler_options,
+                        backend_results=backend_results,
+                        manage_unload=False,
+                        max_refinement_attempts_override=remaining_repairs,
+                        refinement_evidence_context=_json_dumps(verified_ledger),
+                        deterministic_transport_repair=True,
+                        native_h3_output=native_h3_compiler,
+                    )
+                )
+                if parse_valid and not salvage_warning:
+                    break
+                if compiler_attempt_index >= 1 or call_budget.attempted_calls >= call_budget.max_calls:
+                    raise GroundingLedgerError(
+                        "visual_grounding_schema_invalid:compiler_native_h3_output_invalid"
+                        if native_h3_compiler
+                        else "visual_grounding_schema_invalid:compiler_packet_was_not_strict_json"
+                    )
+                retry_reasons.append(
+                    "compiler_retry:compiler_native_h3_output_invalid"
+                    if native_h3_compiler
+                    else "compiler_retry:compiler_packet_was_not_strict_json"
+                )
+                compiler_attempt_index += 1
+            compiler_packet_metadata = (
+                packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
+            )
+            provenance_validation_start = time.perf_counter()
+            used_fact_ids = _validated_compiler_provenance(
+                compiler_packet_metadata,
+                evidence_report_id,
+                fact_ids,
+                fact_assets_by_id,
+                required_asset_ids,
+            )
+            _director_metric_add(
+                "grounding_validation_seconds",
+                time.perf_counter() - provenance_validation_start,
+            )
+            if not compiler_packet_metadata.get("ready_for_generation"):
+                compiler_blocked_reasons: list[str] = []
+                refinement = compiler_packet_metadata.get("minimax_h3_refinement")
+                if isinstance(refinement, dict):
+                    compiler_blocked_reasons.extend(
+                        reason
+                        for reason in _reason_strings(refinement.get("candidate_reasons"))
+                        if reason not in compiler_blocked_reasons
+                    )
+                compiler_blocked_reasons.extend(
+                    reason
+                    for reason in _reason_strings(compiler_packet_metadata.get("blocked_reasons"))
+                    if reason not in compiler_blocked_reasons
+                )
+                compiler_blocked_reasons = [
+                    reason
+                    for reason in compiler_blocked_reasons
+                    if re.fullmatch(r"[a-z0-9][a-z0-9_.:-]{0,159}", reason)
+                ][:8]
+                compiler_reason_detail = ",".join(compiler_blocked_reasons)
+                failure_reason = "visual_grounding_uncertain:compiler_packet_not_ready"
+                if compiler_reason_detail:
+                    failure_reason = f"{failure_reason}:{compiler_reason_detail}"
+                raise GroundingLedgerError(
+                    failure_reason
+                )
+        except Exception as exc:
+            retry_reasons.append(f"compiler_failure:{exc}")
+            compiler_failure_text = str(exc).lower()
+            if "telemetry" in compiler_failure_text:
+                compiler_failure_reason = "visual_grounding_telemetry_error"
+            elif "visual_grounding_schema_invalid" in compiler_failure_text:
+                compiler_failure_reason = "visual_grounding_schema_invalid"
+            else:
+                compiler_failure_reason = "visual_grounding_uncertain"
+            failed_decision = GroundingGuardDecision(
+                mode="strict",
+                analysis_status="uncertain",
+                decision="block",
+                would_block=True,
+                blocked_reasons=("visual_grounding_unverified", compiler_failure_reason),
+                warnings=(f"compiler_failure:{exc}",),
+            )
+            report = build_grounding_report(
+                guard,
+                final_registry,
+                failed_decision,
+                validation,
+                transport=transport,
+                trajectory_summary=_trajectory_summary(backend_results),
+                attempt_count=attempts_used,
+                retry_reasons=retry_reasons,
+                timings=_grounding_timings(backend_results),
+                forward_call_count=_grounding_forward_count(backend_results),
+                effective_sampling=_grounding_effective_sampling(
+                    backend_results, guard, model_config, guarded_attempted=True
+                ),
+                verification_level=(
+                    "transport+structured_self_report+external_evidence"
+                    if validation.accepted_external_claim_count > 0
+                    else "transport+structured_self_report"
+                ),
+            )
+            report["evidence_report_id"] = evidence_report_id
+            report["model_call_count"] = call_budget.attempted_calls
+            if attempts_used > 1:
+                report["initial_asset_registry"] = registry
+            report = compact_grounding_report(report)
+            report, _trace_error = _maybe_save_grounding_trace(
+                guard,
+                report,
+                final_evidence_context,
+                final_registry,
+                evidence_responses,
+                compiler_response,
+                backend_results,
+                model_config,
+            )
+            packet = _blocked_grounding_packet(target_config, report)
+            metadata = packet["metadata"]
+            return packet, "", "", str(exc), False, "", metadata
+
+        if call_budget.attempted_calls > 4:
+            raise RuntimeError("Grounding Guard exceeded its hard four-call ceiling.")
+        packet.pop("grounding_ledger", None)
+        packet_metadata = packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
+        packet_metadata["grounding_evidence_report_id"] = evidence_report_id
+        packet_metadata["used_grounding_fact_ids"] = used_fact_ids
+        packet_metadata["available_grounding_fact_ids"] = fact_ids
+        packet_metadata["grounding_compiler_pixels_sent_to_backend"] = False
+        report = build_grounding_report(
+            guard,
+            final_registry,
+            decision,
+            validation,
+            transport=transport,
+            trajectory_summary=_trajectory_summary(backend_results),
+            attempt_count=attempts_used,
+            retry_reasons=retry_reasons,
+            timings=_grounding_timings(backend_results),
+            forward_call_count=_grounding_forward_count(backend_results),
+            effective_sampling=_grounding_effective_sampling(
+                backend_results, guard, model_config, guarded_attempted=True
+            ),
+            verification_level=(
+                "transport+structured_self_report+external_evidence"
+                if validation.accepted_external_claim_count > 0
+                else "transport+structured_self_report"
+            ),
+        )
+        report["evidence_report_id"] = evidence_report_id
+        report["used_fact_ids"] = used_fact_ids
+        report["available_fact_ids"] = fact_ids
+        report["model_call_count"] = call_budget.attempted_calls
+        compiler_transport_repairs = packet_metadata.get(
+            "deterministic_transport_repairs"
+        )
+        if isinstance(compiler_transport_repairs, list) and compiler_transport_repairs:
+            report["compiler_deterministic_transport_repairs"] = list(
+                compiler_transport_repairs
+            )
+        host_structural_repairs = packet_metadata.get("host_structural_repairs")
+        if isinstance(host_structural_repairs, list) and host_structural_repairs:
+            report["compiler_host_structural_repairs"] = list(
+                host_structural_repairs
+            )
+        report["compiler_transport"] = {
+            "pixels_sent_to_backend": False,
+            "evidence_source": "validated_ledger_only",
+        }
+        if attempts_used > 1:
+            report["initial_asset_registry"] = registry
+        report = compact_grounding_report(report)
+        report, _trace_error = _maybe_save_grounding_trace(
+            guard,
+            report,
+            final_evidence_context,
+            final_registry,
+            evidence_responses,
+            compiler_response,
+            backend_results,
+            model_config,
+        )
+        packet["metadata"] = packet_metadata
+        metadata = _attach_grounding_report(packet, report)
+        return packet, compiler_response, reasoning_text, fallback_reason, parse_valid, salvage_warning, metadata
+    finally:
+        _maybe_unload(model_config)
 
 
 class DiffusionGemmaModelLoader:
@@ -6173,7 +13352,7 @@ class DiffusionGemmaModelLoader:
                         "min": 0.0,
                         "max": 2.0,
                         "step": 0.05,
-                        "tooltip": "Generation sampling temperature. 0.2 is conservative; 0.45-0.8 is usually more creative.",
+                        "tooltip": "GGUF compatibility temperature. In-process DiffusionGemma uses the native denoising sampling profile selected by Grounding Guard instead.",
                     },
                 ),
             },
@@ -6482,10 +13661,21 @@ class DiffusionGemmaContextHub:
                 "include_image_with_video": ("BOOLEAN", {"default": True}),
             },
             "optional": {
-                "image": ("IMAGE",),
+                "image": (
+                    "IMAGE",
+                    {
+                        "tooltip": "For LTX-2.5, this is the first-frame anchor. Leave it empty for text-to-video. Connect the same image to the native LTX first-frame conditioning node.",
+                    },
+                ),
                 "video": ("VIDEO",),
                 "visual_description": ("STRING", {"default": "", "multiline": True, "dynamicPrompts": True}),
                 "media_synthesis_mode": (MEDIA_SYNTHESIS_MODE_CHOICES, {"default": "video_recreation"}),
+                "last_frame_image": (
+                    "IMAGE",
+                    {
+                        "tooltip": "Optional LTX-2.5 last-frame anchor. Auto mode selects first+last-frame video only when this dedicated socket and the first-frame image socket are both connected.",
+                    },
+                ),
             },
         }
 
@@ -6506,6 +13696,7 @@ class DiffusionGemmaContextHub:
         video=None,
         visual_description: str = "",
         media_synthesis_mode: str = "video_recreation",
+        last_frame_image=None,
     ):
         media_context, _metadata_json = DiffusionGemmaMediaSampler().sample(
             sample_fps,
@@ -6518,6 +13709,75 @@ class DiffusionGemmaContextHub:
             visual_description,
             media_synthesis_mode,
         )
+        ordinary_ltx_frames = video is None and _normalize_media_synthesis_mode(media_synthesis_mode) != "image_identity_video_control"
+        first_attached = bool(ordinary_ltx_frames and image is not None)
+        last_attached = bool(ordinary_ltx_frames and last_frame_image is not None)
+        if ordinary_ltx_frames and last_frame_image is not None:
+            try:
+                import torch
+
+                last = last_frame_image[:1] if len(getattr(last_frame_image, "shape", ())) >= 4 else last_frame_image
+                if image is not None:
+                    first = image[:1] if len(getattr(image, "shape", ())) >= 4 else image
+                    fitted_last, fit_report = _fit_reference_image_to_video_frames(last, first)
+                    media_context.images = torch.cat([first, fitted_last], dim=0)
+                    if fit_report.get("reference_image_resized_for_video_control"):
+                        media_context.metadata["ltx_last_frame_resized_for_analysis"] = True
+                        media_context.metadata["ltx_last_frame_analysis_resize_mode"] = fit_report.get(
+                            "reference_image_resize_mode", "aspect_fit_replicate_pad"
+                        )
+                else:
+                    media_context.images = last
+                media_context.source = "image"
+                media_context.metadata["source"] = "image"
+            except Exception as exc:
+                media_context.metadata.setdefault("warnings", []).append(
+                    f"Could not attach the LTX last-frame image for Director analysis: {exc}"
+                )
+        if ordinary_ltx_frames:
+            roles: list[str] = []
+            image_roles: list[str] = []
+            if first_attached:
+                roles.append("first_frame")
+                image_roles.append(
+                    "LTX first-frame anchor: identity, appearance, objects, count, environment, lighting, color, spatial composition, camera, and framing "
+                    "[dg:identity,appearance,object,count,environment,lighting,color,spatial,composition,camera]"
+                )
+            if last_attached:
+                roles.append("last_frame")
+                image_roles.append(
+                    "LTX last-frame anchor: identity, appearance, objects, count, environment, lighting, color, spatial composition, camera, and framing "
+                    "[dg:identity,appearance,object,count,environment,lighting,color,spatial,composition,camera]"
+                )
+            mode_hint = (
+                "first_last_frame"
+                if last_attached
+                else "image_to_video"
+                if first_attached
+                else "text_to_video"
+            )
+            first_shape = _image_batch_hwc_shape(image) if first_attached else None
+            last_shape = _image_batch_hwc_shape(last_frame_image) if last_attached else None
+            media_context.metadata.update(
+                {
+                    "ltx25_context_schema": LTX25_CONTRACT_SCHEMA,
+                    "ltx_generation_mode_hint": mode_hint,
+                    "ltx_first_frame_attached": first_attached,
+                    "ltx_last_frame_attached": last_attached,
+                    "ltx_frame_pair_attached": bool(first_attached and last_attached),
+                    "ltx_frame_roles": roles,
+                    "image_roles": image_roles,
+                    "reference_image_count": len(roles),
+                    "reference_image_backend_attached": bool(roles and media_context.images is not None),
+                    "sampled_frame_count": _media_image_count(media_context.images),
+                }
+            )
+            if first_shape:
+                media_context.metadata["ltx_first_frame_height"] = first_shape[0]
+                media_context.metadata["ltx_first_frame_width"] = first_shape[1]
+            if last_shape:
+                media_context.metadata["ltx_last_frame_height"] = last_shape[0]
+                media_context.metadata["ltx_last_frame_width"] = last_shape[1]
         context = _gemma_context_from_media(user_prompt, media_context, visual_description)
         if context.images is not None:
             note = "Media pixels are sampled and carried in DG_CONTEXT; the generator decides whether the active backend can consume them."
@@ -6539,10 +13799,10 @@ class DiffusionGemmaH3ReferenceContext:
                 "reference_manifest": (
                     "STRING",
                     {
-                        "default": "<Picture 1>: protagonist identity, face, hair, body, wardrobe, and distinguishing traits; preserve fully.",
+                        "default": "<Picture 1>: [dg:identity,appearance] protagonist identity, face, hair, body, wardrobe, and distinguishing traits; preserve fully.",
                         "multiline": True,
                         "dynamicPrompts": True,
-                        "tooltip": "One role per connected Ref2VA asset. Use the exact one-based native tags <Picture N>, <Video N>, and <Audio N>; number each type independently and describe precisely what must or must not transfer. Paired video soundtracks consume Audio labels before standalone audio references.",
+                        "tooltip": "One role per connected Ref2VA asset. Use exact one-based tags and describe what must or must not transfer. Strict grounding requires every Picture and Video role to include a host category annotation such as [dg:identity,appearance], [dg:action,motion,camera,temporal], or [dg:object,color,text]. These annotations are stripped before compilation. Paired video soundtracks consume Audio labels before standalone audio references.",
                     },
                 ),
                 "sample_fps": ("FLOAT", {"default": 1.0, "min": 0.1, "max": 24.0, "step": 0.1}),
@@ -6564,6 +13824,23 @@ class DiffusionGemmaH3ReferenceContext:
                     },
                 ),
                 "visual_description": ("STRING", {"default": "", "multiline": True, "dynamicPrompts": True}),
+                "reference_manifest_preset": (
+                    list(_MINIMAX_H3_REFERENCE_MANIFEST_PRESETS),
+                    {
+                        "default": "custom",
+                        "tooltip": "Custom uses the editable reference_manifest above. The one-image preset treats one picture as the complete visual source without implying one semantic Subject. The two-image preset assigns Picture 1 to subject identity and Picture 2 to environment/style, matching the standard Ref2VA socket order.",
+                    },
+                ),
+                "expected_subject_count": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": _MINIMAX_H3_MAX_EXPECTED_SUBJECT_COUNT,
+                        "step": 1,
+                        "tooltip": "0 is Auto. A positive value requires exactly that many semantic <Subject N> labels in Ref2VA. This counts independently tracked people, creatures, objects, environments, styles, actions, or effects—not Picture inputs and not only human characters.",
+                    },
+                ),
             },
         }
 
@@ -6583,8 +13860,16 @@ class DiffusionGemmaH3ReferenceContext:
         reference_images=None,
         reference_video=None,
         visual_description: str = "",
+        reference_manifest_preset: str = "custom",
+        expected_subject_count: int = 0,
     ):
-        normalized_manifest = _normalize_minimax_h3_reference_manifest(reference_manifest)
+        expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+            expected_subject_count
+        )
+        normalized_manifest = _resolve_minimax_h3_reference_manifest(
+            reference_manifest,
+            reference_manifest_preset,
+        )
         definitions = _minimax_h3_reference_definitions(normalized_manifest)
         manifest_reasons = _minimax_h3_reference_manifest_validation_reasons(normalized_manifest)
         reference_image_count = (
@@ -6638,10 +13923,16 @@ class DiffusionGemmaH3ReferenceContext:
             {
                 "minimax_h3_mode": "ref2va",
                 "minimax_h3_reference_manifest": normalized_manifest,
+                "minimax_h3_reference_manifest_preset": (
+                    reference_manifest_preset
+                    if str(reference_manifest_preset).strip().lower() in _MINIMAX_H3_REFERENCE_MANIFEST_PRESETS
+                    else "custom"
+                ),
                 "minimax_h3_reference_tags": [tag for tag, _description in definitions],
                 "minimax_h3_reference_manifest_reasons": manifest_reasons,
                 "minimax_h3_reference_image_batch_count": reference_image_count,
                 "minimax_h3_reference_video_attached_for_analysis": bool(reference_video is not None),
+                "minimax_h3_expected_subject_count": expected_subject_count,
             }
         )
         if reference_video is not None:
@@ -6672,6 +13963,10 @@ class DiffusionGemmaH3ReferenceContext:
             )
         context.media_metadata["warnings"] = context.warnings
         preview = _gemma_context_preview(context)
+        preview += (
+            "\nExpected semantic H3 Subjects: "
+            + (str(expected_subject_count) if expected_subject_count else "Auto")
+        )
         if normalized_manifest:
             preview += "\nH3 reference manifest:\n" + normalized_manifest
         return (context, _json_dumps(_gemma_context_to_jsonable(context)), preview)
@@ -6711,6 +14006,13 @@ class DiffusionGemmaReferencePrep:
                         "tooltip": "Rounds output width and height to this multiple.",
                     },
                 ),
+                "upscale_smaller_images": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Off is the efficient default: images below the requested long edge are never enlarged. Enable only when you intentionally want a fixed larger Director-analysis size.",
+                    },
+                ),
             }
         }
 
@@ -6726,6 +14028,7 @@ class DiffusionGemmaReferencePrep:
         aspect_policy: str = "preserve_source",
         long_edge: int = 1280,
         multiple: int = 8,
+        upscale_smaller_images: bool = False,
     ):
         try:
             import torch
@@ -6760,7 +14063,17 @@ class DiffusionGemmaReferencePrep:
             effective_ratio = chosen_ratio if chosen_ratio != "source" else _normalize_aspect_ratio_key(f"{source_width}:{source_height}")
             target_width, target_height = _dimensions_for_long_edge(source_width, source_height, long_edge, multiple)
 
-        prepared = _resize_image_batch(cropped, target_width, target_height)
+        if not bool(upscale_smaller_images):
+            mult = max(1, int(multiple))
+            scale = min(1.0, max(64, int(long_edge)) / float(max(working_width, working_height)))
+            target_width = max(mult, int(math.floor((working_width * scale) / mult)) * mult)
+            target_height = max(mult, int(math.floor((working_height * scale) / mult)) * mult)
+
+        prepared = (
+            cropped
+            if (target_width, target_height) == (int(working_width), int(working_height))
+            else _resize_image_batch(cropped, target_width, target_height)
+        )
 
         metadata = {
             "source_width": source_width,
@@ -6774,10 +14087,11 @@ class DiffusionGemmaReferencePrep:
             "output_height": int(target_height),
             "long_edge": int(long_edge),
             "multiple": int(multiple),
+            "upscale_smaller_images": bool(upscale_smaller_images),
             "resolution_selector_preset": _resolution_selector_preset(chosen_ratio)
             if chosen_ratio != "source"
             else _known_aspect_ratio_label_from_dimensions(target_width, target_height),
-            "note": "Pre-resizing for DiffusionGemma consistency/efficiency. Preserve-source is safest; center-crop can standardize framing when you intentionally want one aspect ratio.",
+            "note": "Pre-resizing for DiffusionGemma consistency/efficiency. Preserve-source with upscaling disabled is safest; center-crop can standardize framing when you intentionally want one aspect ratio.",
         }
         return (
             prepared,
@@ -6788,7 +14102,568 @@ class DiffusionGemmaReferencePrep:
         )
 
 
+class DiffusionGemmaH3ReferencePairPrep:
+    """Cap two H3 image references to one shared, downscale-only pixel budget."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "reference_image_1": (
+                    "IMAGE",
+                    {
+                        "tooltip": "The image connected to MiniMax H3 ref_image_0 / <Picture 1>. Keep this socket order aligned with the Director manifest.",
+                    },
+                ),
+                "reference_image_2": (
+                    "IMAGE",
+                    {
+                        "tooltip": "The image connected to MiniMax H3 ref_image_1 / <Picture 2>. The two outputs remain separate and keep their own aspect ratios.",
+                    },
+                ),
+                "generation_width": (
+                    "INT",
+                    {
+                        "default": 1376,
+                        "min": 256,
+                        "max": 8192,
+                        "step": 32,
+                        "tooltip": "Connect the same width used by MiniMax H3. It defines the shared reference budget, not a crop or output-video resize.",
+                    },
+                ),
+                "generation_height": (
+                    "INT",
+                    {
+                        "default": 768,
+                        "min": 256,
+                        "max": 8192,
+                        "step": 32,
+                        "tooltip": "Connect the same height used by MiniMax H3.",
+                    },
+                ),
+                "combined_reference_area_ratio": (
+                    "FLOAT",
+                    {
+                        "default": 1.0,
+                        "min": 0.25,
+                        "max": 2.0,
+                        "step": 0.05,
+                        "tooltip": "Total pixel budget for both images divided by one generation frame. 1.0 shares one frame's pixel area across both references; 0.5 is faster but may reduce identity/style fidelity.",
+                    },
+                ),
+                "reference_1_share": (
+                    "FLOAT",
+                    {
+                        "default": 0.60,
+                        "min": 0.10,
+                        "max": 0.90,
+                        "step": 0.05,
+                        "tooltip": "Preferred share of the combined budget for Picture 1. Any allocation that Picture 1 cannot use is automatically reassigned to Picture 2, and vice versa.",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE", "IMAGE", "STRING", "INT", "INT", "INT", "INT", "FLOAT", "INT")
+    RETURN_NAMES = (
+        "reference_image_1",
+        "reference_image_2",
+        "prep_metadata_json",
+        "reference_1_width",
+        "reference_1_height",
+        "reference_2_width",
+        "reference_2_height",
+        "combined_reference_megapixels",
+        "estimated_packed_reference_rows",
+    )
+    FUNCTION = "prepare"
+    CATEGORY = OPTIONAL_CATEGORY
+    DESCRIPTION = (
+        "Downscales two MiniMax H3 image references under one shared pixel budget while preserving each aspect ratio. "
+        "It never batches, crops, stretches, pads, or upscales the references, and it does not change the final video resolution, duration, or sampler steps."
+    )
+
+    @staticmethod
+    def _single_image_tensor(image: Any, label: str) -> Any:
+        import torch
+
+        tensor = image if isinstance(image, torch.Tensor) else torch.as_tensor(image)
+        if tensor.ndim != 4:
+            raise ValueError(f"{label} must be an IMAGE tensor shaped [1, height, width, channels].")
+        if int(tensor.shape[0]) != 1:
+            raise ValueError(
+                f"{label} must contain exactly one image; got batch size {int(tensor.shape[0])}. "
+                "Keep Picture 1 and Picture 2 on separate sockets because native MiniMax H3 uses only the first item from each reference socket."
+            )
+        if int(tensor.shape[3]) != 3:
+            raise ValueError(f"{label} must be an RGB IMAGE with 3 channels; got {int(tensor.shape[3])}.")
+        if int(tensor.shape[1]) < 32 or int(tensor.shape[2]) < 32:
+            raise ValueError(f"{label} must be at least 32x32 pixels for MiniMax H3.")
+        return tensor
+
+    def prepare(
+        self,
+        reference_image_1: Any,
+        reference_image_2: Any,
+        generation_width: int = 1376,
+        generation_height: int = 768,
+        combined_reference_area_ratio: float = 1.0,
+        reference_1_share: float = 0.60,
+    ):
+        image_1 = self._single_image_tensor(reference_image_1, "reference_image_1")
+        image_2 = self._single_image_tensor(reference_image_2, "reference_image_2")
+
+        generation_width = max(256, int(generation_width))
+        generation_height = max(256, int(generation_height))
+        area_ratio = max(0.25, min(2.0, float(combined_reference_area_ratio)))
+        share_1 = max(0.10, min(0.90, float(reference_1_share)))
+        total_pixel_budget = float(generation_width * generation_height) * area_ratio
+
+        source_1_height, source_1_width = int(image_1.shape[1]), int(image_1.shape[2])
+        source_2_height, source_2_width = int(image_2.shape[1]), int(image_2.shape[2])
+        source_1_pixels = source_1_width * source_1_height
+        source_2_pixels = source_2_width * source_2_height
+        budget_1, budget_2 = _h3_shared_reference_pixel_budgets(
+            source_1_pixels,
+            source_2_pixels,
+            total_pixel_budget,
+            share_1,
+        )
+
+        target_1_width, target_1_height = _h3_reference_dimensions_for_pixel_budget(
+            source_1_width,
+            source_1_height,
+            budget_1,
+            32,
+        )
+        target_2_width, target_2_height = _h3_reference_dimensions_for_pixel_budget(
+            source_2_width,
+            source_2_height,
+            budget_2,
+            32,
+        )
+
+        prepared_1 = (
+            image_1
+            if (target_1_width, target_1_height) == (source_1_width, source_1_height)
+            else _resize_image_batch(image_1, target_1_width, target_1_height)
+        )
+        prepared_2 = (
+            image_2
+            if (target_2_width, target_2_height) == (source_2_width, source_2_height)
+            else _resize_image_batch(image_2, target_2_width, target_2_height)
+        )
+
+        target_1_pixels = target_1_width * target_1_height
+        target_2_pixels = target_2_width * target_2_height
+        combined_pixels = target_1_pixels + target_2_pixels
+        packed_rows_1 = (target_1_width // 32) * (target_1_height // 32)
+        packed_rows_2 = (target_2_width // 32) * (target_2_height // 32)
+        combined_packed_rows = packed_rows_1 + packed_rows_2
+
+        native_1_width, native_1_height = _h3_native_match_reference_dimensions(
+            source_1_width,
+            source_1_height,
+            generation_width,
+            generation_height,
+            32,
+        )
+        native_2_width, native_2_height = _h3_native_match_reference_dimensions(
+            source_2_width,
+            source_2_height,
+            generation_width,
+            generation_height,
+            32,
+        )
+        native_match_rows = (
+            (native_1_width // 32) * (native_1_height // 32)
+            + (native_2_width // 32) * (native_2_height // 32)
+        )
+        packed_row_reduction = (
+            max(0.0, 100.0 * (1.0 - (combined_packed_rows / float(native_match_rows))))
+            if native_match_rows
+            else 0.0
+        )
+
+        def reference_metadata(
+            ordinal: int,
+            source_width: int,
+            source_height: int,
+            allocated_budget: float,
+            output_width: int,
+            output_height: int,
+            packed_rows: int,
+        ) -> dict[str, Any]:
+            return {
+                "picture_tag": f"<Picture {ordinal}>",
+                "source_width": source_width,
+                "source_height": source_height,
+                "source_pixels": source_width * source_height,
+                "allocated_pixel_budget": int(math.floor(allocated_budget)),
+                "output_width": output_width,
+                "output_height": output_height,
+                "output_pixels": output_width * output_height,
+                "output_megapixels": (output_width * output_height) / float(1024 * 1024),
+                "scale": min(output_width / float(source_width), output_height / float(source_height)),
+                "resized": (output_width, output_height) != (source_width, source_height),
+                "estimated_packed_reference_rows": packed_rows,
+            }
+
+        metadata = {
+            "schema": "dg-h3-reference-pair-prep/1",
+            "generation_width": generation_width,
+            "generation_height": generation_height,
+            "combined_reference_area_ratio": area_ratio,
+            "reference_1_share": share_1,
+            "multiple": 32,
+            "combined_pixel_budget": int(math.floor(total_pixel_budget)),
+            "combined_output_pixels": combined_pixels,
+            "combined_output_megapixels": combined_pixels / float(1024 * 1024),
+            "estimated_packed_reference_rows": combined_packed_rows,
+            "native_match_estimated_packed_reference_rows": native_match_rows,
+            "packed_reference_row_reduction_percent": packed_row_reduction,
+            "references": [
+                reference_metadata(
+                    1,
+                    source_1_width,
+                    source_1_height,
+                    budget_1,
+                    target_1_width,
+                    target_1_height,
+                    packed_rows_1,
+                ),
+                reference_metadata(
+                    2,
+                    source_2_width,
+                    source_2_height,
+                    budget_2,
+                    target_2_width,
+                    target_2_height,
+                    packed_rows_2,
+                ),
+            ],
+            "note": (
+                "This caps only the two image-reference conditioning streams. It does not resize the generated video or reduce its frame count or sampler steps. "
+                "Connect the two IMAGE outputs to separate native H3 reference sockets in the same order and leave ref_image_size set to match."
+            ),
+        }
+        return (
+            prepared_1,
+            prepared_2,
+            _json_dumps(metadata),
+            target_1_width,
+            target_1_height,
+            target_2_width,
+            target_2_height,
+            combined_pixels / float(1024 * 1024),
+            combined_packed_rows,
+        )
+
+
+def _target_profile_node_result(config: TargetProfileConfig) -> tuple[TargetProfileConfig, str]:
+    if (
+        config.target_profile == "minimax_h3"
+        and config.audio_mode == "visual_only"
+        and config.minimax_h3_dialogue_mode == "required"
+    ):
+        raise ValueError(
+            "MiniMax H3 dialogue_mode=required conflicts with audio_mode=visual_only. Enable scene audio or set dialogue_mode to auto/off."
+        )
+    return (config, _json_dumps(_target_profile_config_to_dict(config)))
+
+
+class DiffusionGemmaLTX25TargetProfile:
+    """Model-specific LTX-2.5 target controls."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "generation_mode": (
+                    ["Auto (recommended)", "Text to video", "Image to video", "First + last frame"],
+                    {
+                        "default": "Auto (recommended)",
+                        "tooltip": "Auto selects text-to-video when Context Hub has no frame, image-to-video from its first-frame image socket, and first+last-frame only when both dedicated frame sockets are connected. Override only for unusual graph wiring.",
+                    },
+                ),
+                "target_duration_seconds": (
+                    "FLOAT",
+                    {
+                        "default": 0.0,
+                        "min": 0.0,
+                        "step": 0.1,
+                        "tooltip": "At 0, use media duration, then an explicit duration in the brief, then a 5-second planning default. This sets LTX-2.5 shot, action, sound, and speech budgets; camera-motion phase density is advisory, not a hard limit.",
+                    },
+                ),
+                "style_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": False,
+                        "tooltip": "Optional LTX visual treatment. Keep this concrete and compatible with any conditioning frames.",
+                    },
+                ),
+                "audio_mode": (
+                    ["auto_scene_audio", "explicit_sound_design", "visual_only"],
+                    {"default": "auto_scene_audio"},
+                ),
+                "audio_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Optional ambience, effects, music, speaker, delivery, or exact quoted wording for LTX's joint audio-video prompt.",
+                    },
+                ),
+                "negative_prompt_mode": (
+                    ["auto", "empty", "custom"],
+                    {
+                        "default": "auto",
+                        "tooltip": "Auto lets Director author a useful LTX negative prompt, empty forces no negative prompt, and custom returns the supplied guidance.",
+                    },
+                ),
+                "negative_prompt_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Optional custom LTX negative prompt text.",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = (TARGET_PROFILE_TYPE, "STRING")
+    RETURN_NAMES = ("target_profile_config", "target_profile_json")
+    FUNCTION = "build"
+    CATEGORY = CATEGORY
+    DESCRIPTION = "LTX-2.5-only target profile with generation mode, duration, style, audio, and negative-prompt controls."
+
+    def build(
+        self,
+        generation_mode: str,
+        target_duration_seconds: float,
+        style_guidance: str,
+        audio_mode: str,
+        audio_guidance: str,
+        negative_prompt_mode: str,
+        negative_prompt_guidance: str,
+    ):
+        config = _make_target_profile_config(
+            target_profile="ltx",
+            audio_mode=audio_mode,
+            audio_guidance=audio_guidance,
+            target_duration_seconds=target_duration_seconds,
+            ltx_style=style_guidance,
+            negative_prompt_mode=negative_prompt_mode,
+            negative_prompt_guidance=negative_prompt_guidance,
+            ltx_generation_mode=generation_mode,
+        )
+        return _target_profile_node_result(config)
+
+
+class DiffusionGemmaMiniMaxH3TargetProfile:
+    """Model-specific MiniMax-H3 target controls."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "generation_mode": (
+                    ["t2va", "ref2va"],
+                    {
+                        "default": "t2va",
+                        "tooltip": "t2va writes the three-field text-to-video prompt. ref2va writes MiniMax's six-section full-reference prompt for MiniMaxH3ReferenceToVideo.",
+                    },
+                ),
+                "target_duration_seconds": (
+                    "FLOAT",
+                    {
+                        "default": 0.0,
+                        "min": 0.0,
+                        "step": 0.1,
+                        "tooltip": "At 0, use media duration, then an explicit duration in the brief, then a 5-second planning default. This sets H3 timeline and complexity budgets.",
+                    },
+                ),
+                "audio_mode": (
+                    ["auto_scene_audio", "explicit_sound_design", "visual_only"],
+                    {"default": "auto_scene_audio"},
+                ),
+                "audio_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Optional ambience, effects, music, speaker, language, delivery, or exact quoted wording.",
+                    },
+                ),
+                "shot_count": (
+                    list(_MINIMAX_H3_SHOT_COUNT_CHOICES),
+                    {
+                        "default": "auto",
+                        "tooltip": "Auto honors an exact shot count written in the brief. Select 1 to 12, or choose custom and type a count below.",
+                    },
+                ),
+                "custom_shot_count": (
+                    "INT",
+                    {
+                        "default": 12,
+                        "min": 1,
+                        "max": _MINIMAX_H3_MAX_CUSTOM_SHOT_COUNT,
+                        "step": 1,
+                        "tooltip": "Used only when shot_count is custom.",
+                    },
+                ),
+                "dialogue_mode": (
+                    list(_MINIMAX_H3_DIALOGUE_MODES),
+                    {
+                        "default": "auto",
+                        "tooltip": "Auto preserves requested speech without inventing it. Required authorizes dialogue and enforces the exact line count. Off prohibits dialogue.",
+                    },
+                ),
+                "dialogue_line_count": (
+                    "INT",
+                    {
+                        "default": 2,
+                        "min": 1,
+                        "max": _MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT,
+                        "step": 1,
+                        "tooltip": "Used only when dialogue_mode is required. One line is one complete <d>[Language] ...</d> utterance with an (Sx) speaker cue.",
+                    },
+                ),
+                "dialogue_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Optional speaker, language, delivery, story purpose, or exact quoted wording.",
+                    },
+                ),
+                "negative_prompt_mode": (
+                    ["auto", "empty", "custom"],
+                    {
+                        "default": "auto",
+                        "tooltip": "H3 has no separate negative-conditioning channel. Auto/custom fold relevant exclusions into the integrated H3 description; empty ignores this guidance while preserving exclusions written in the creative brief.",
+                    },
+                ),
+                "negative_prompt_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Unwanted elements or behaviors to express as concise natural-language exclusions inside the H3 prompt, not as a separate negative prompt.",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = (TARGET_PROFILE_TYPE, "STRING")
+    RETURN_NAMES = ("target_profile_config", "target_profile_json")
+    FUNCTION = "build"
+    CATEGORY = CATEGORY
+    DESCRIPTION = "MiniMax-H3-only target profile with T2VA/Ref2VA, duration, audio, shot, dialogue, and negative-prompt controls."
+
+    def build(
+        self,
+        generation_mode: str,
+        target_duration_seconds: float,
+        audio_mode: str,
+        audio_guidance: str,
+        shot_count: str,
+        custom_shot_count: int,
+        dialogue_mode: str,
+        dialogue_line_count: int,
+        dialogue_guidance: str,
+        negative_prompt_mode: str,
+        negative_prompt_guidance: str,
+    ):
+        config = _make_target_profile_config(
+            target_profile="minimax_h3",
+            audio_mode=audio_mode,
+            audio_guidance=audio_guidance,
+            target_duration_seconds=target_duration_seconds,
+            negative_prompt_mode=negative_prompt_mode,
+            negative_prompt_guidance=negative_prompt_guidance,
+            minimax_h3_mode=generation_mode,
+            minimax_h3_shot_count=_resolve_minimax_h3_shot_count(shot_count, custom_shot_count),
+            minimax_h3_dialogue_mode=dialogue_mode,
+            minimax_h3_dialogue_line_count=dialogue_line_count,
+            minimax_h3_dialogue_guidance=dialogue_guidance,
+        )
+        return _target_profile_node_result(config)
+
+
+class DiffusionGemmaIdeogram4TargetProfile:
+    """Model-specific Ideogram 4 target controls."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "aspect_ratio": (
+                    ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"],
+                    {"default": "1:1"},
+                ),
+                "render_style": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": False,
+                        "tooltip": "Optional visual medium, finish, or art direction for the generated image.",
+                    },
+                ),
+                "exact_text": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Exact visible wording Ideogram should render. Leave blank when no text is requested.",
+                    },
+                ),
+                "json_output": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Choose the ideogram_prompt representation: on returns caption-schema JSON; off returns ready-to-use prose. This does not add another output socket.",
+                    },
+                ),
+                "negative_prompt_mode": (["auto", "empty", "custom"], {"default": "auto"}),
+                "negative_prompt_guidance": ("STRING", {"default": "", "multiline": True}),
+            }
+        }
+
+    RETURN_TYPES = (TARGET_PROFILE_TYPE, "STRING")
+    RETURN_NAMES = ("target_profile_config", "target_profile_json")
+    FUNCTION = "build"
+    CATEGORY = CATEGORY
+    DESCRIPTION = "Ideogram 4-only target profile with image composition, exact-text, structured-output, and negative-prompt controls; no video or audio settings."
+
+    def build(
+        self,
+        aspect_ratio: str,
+        render_style: str,
+        exact_text: str,
+        json_output: bool,
+        negative_prompt_mode: str,
+        negative_prompt_guidance: str,
+    ):
+        config = _make_target_profile_config(
+            target_profile="ideogram4",
+            audio_mode="visual_only",
+            ideogram_aspect_ratio=aspect_ratio,
+            ideogram_render_style=render_style,
+            ideogram_exact_text=exact_text,
+            ideogram_json_output=json_output,
+            negative_prompt_mode=negative_prompt_mode,
+            negative_prompt_guidance=negative_prompt_guidance,
+        )
+        return _target_profile_node_result(config)
+
+
 class DiffusionGemmaTargetProfile:
+    """Compatibility surface for workflows saved before model-specific targets."""
+
+    DEPRECATED = True
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -6805,7 +14680,7 @@ class DiffusionGemmaTargetProfile:
                         "default": 0.0,
                         "min": 0.0,
                         "step": 0.1,
-                        "tooltip": "User-selected target duration with no H3-specific upper clamp. At 0, H3 uses media duration, then an explicit duration in the text brief, then a 5-second planning default.",
+                        "tooltip": "User-selected target duration. At 0, LTX-2.5 and H3 use media duration, then an explicit duration in the brief, then a 5-second planning default. Director uses this value to cap shots, action beats, sound layers, and spoken words; LTX camera-motion phase density is advisory rather than a hard cap.",
                     },
                 ),
                 "ltx_style": ("STRING", {"default": "", "multiline": False}),
@@ -6825,6 +14700,55 @@ class DiffusionGemmaTargetProfile:
                     {
                         "default": "t2va",
                         "tooltip": "t2va writes the three-field text-to-video prompt. ref2va writes MiniMax's six-section full-reference prompt for MiniMaxH3ReferenceToVideo.",
+                    },
+                ),
+                "minimax_h3_shot_count": (
+                    list(_MINIMAX_H3_SHOT_COUNT_CHOICES),
+                    {
+                        "default": "auto",
+                        "tooltip": "Auto honors an exact shot count written in the brief. Select 1 to 12, or choose custom and type a count below. An explicit value requires exactly that many consecutive H3 shots and overrides conflicting wording in the brief.",
+                    },
+                ),
+                "minimax_h3_custom_shot_count": (
+                    "INT",
+                    {
+                        "default": 12,
+                        "min": 1,
+                        "max": _MINIMAX_H3_MAX_CUSTOM_SHOT_COUNT,
+                        "step": 1,
+                        "tooltip": "Used only when shot_count is custom. Type any count from 1 to 99; counts above 12 usually need more duration and Director output-token budget.",
+                    },
+                ),
+                "minimax_h3_dialogue_mode": (
+                    list(_MINIMAX_H3_DIALOGUE_MODES),
+                    {
+                        "default": "auto",
+                        "tooltip": "Auto preserves speech requested in the brief but does not invent it. Required authorizes Director to create dialogue and enforces the exact line count below. Off prohibits dialogue while leaving other enabled audio available.",
+                    },
+                ),
+                "minimax_h3_dialogue_line_count": (
+                    "INT",
+                    {
+                        "default": 2,
+                        "min": 1,
+                        "max": _MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT,
+                        "step": 1,
+                        "tooltip": "Used only when dialogue_mode is required. One line is one complete <d>[Language] ...</d> utterance with an (Sx) speaker cue.",
+                    },
+                ),
+                "minimax_h3_dialogue_guidance": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "Optional speaker, language, delivery, story-purpose, or exact quoted wording. In required mode, blank guidance lets Director author concise lines.",
+                    },
+                ),
+                "ltx_generation_mode": (
+                    ["Auto (recommended)", "Text to video", "Image to video", "First + last frame"],
+                    {
+                        "default": "Auto (recommended)",
+                        "tooltip": "Auto selects text-to-video when Context Hub has no frame, image-to-video from its first-frame image socket, and first+last-frame only when both dedicated frame sockets are connected. Override only for unusual graph wiring.",
                     },
                 ),
             },
@@ -6849,6 +14773,12 @@ class DiffusionGemmaTargetProfile:
         negative_prompt_mode: str,
         negative_prompt_guidance: str,
         minimax_h3_mode: str = "t2va",
+        minimax_h3_shot_count: str = "auto",
+        minimax_h3_custom_shot_count: int = 12,
+        minimax_h3_dialogue_mode: str = "auto",
+        minimax_h3_dialogue_line_count: int = 2,
+        minimax_h3_dialogue_guidance: str = "",
+        ltx_generation_mode: str = "Auto (recommended)",
     ):
         config = _make_target_profile_config(
             target_profile,
@@ -6863,8 +14793,379 @@ class DiffusionGemmaTargetProfile:
             negative_prompt_mode,
             negative_prompt_guidance,
             minimax_h3_mode,
+            _resolve_minimax_h3_shot_count(
+                minimax_h3_shot_count,
+                minimax_h3_custom_shot_count,
+            ),
+            minimax_h3_dialogue_mode,
+            minimax_h3_dialogue_line_count,
+            minimax_h3_dialogue_guidance,
+            ltx_generation_mode=ltx_generation_mode,
         )
-        return (config, _json_dumps(_target_profile_config_to_dict(config)))
+        return _target_profile_node_result(config)
+
+
+class DiffusionGemmaGroundingGuardSettings:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "mode": (["off", "audit", "strict"], {"default": "audit"}),
+                "retry_on_uncertain": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Strict mode may make one additional factual evidence attempt. Audit mode may make one fresh combined retry when an LTX or H3 packet is malformed, salvaged, or contains an invalid grounding ledger.",
+                    },
+                ),
+                "sampling_profile": (
+                    ["checkpoint_defaults", "full_48_diagnostic"],
+                    {
+                        "default": "checkpoint_defaults",
+                        "tooltip": "Native 48-step 0.8-to-0.4 DiffusionGemma schedule; diagnostic disables adaptive stopping.",
+                    },
+                ),
+                "seed": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": 0xFFFFFFFFFFFFFFFF,
+                        "control_after_generate": True,
+                        "tooltip": "Scoped unsigned 64-bit seed; global CPU/CUDA RNG state is restored after each call. In audit/strict mode this also selects the Director variant, so refresh with a fixed seed intentionally reproduces the same result. Use randomize/increment when you want a new prompt variant.",
+                    },
+                ),
+                "save_detailed_trace": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Opt in to JSON-only evidence traces beneath ComfyUI/output; media and logits are never copied.",
+                    },
+                ),
+                "trace_subfolder": (
+                    "STRING",
+                    {
+                        "default": "diffusiongemma_grounding",
+                        "multiline": False,
+                        "tooltip": "Relative subfolder beneath ComfyUI/output.",
+                    },
+                ),
+            },
+            "optional": {
+                "external_evidence_json": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "forceInput": True,
+                        "tooltip": "Optional dg-external-evidence/1 typed claims from local OCR, detectors, pose/tracking/motion, SigLIP, or manual review.",
+                    },
+                ),
+                "evidence_token_budget": (
+                    list(EVIDENCE_TOKEN_BUDGETS),
+                    {
+                        "default": "auto",
+                        "advanced": True,
+                        "tooltip": "Strict evidence-only output budget. Auto uses 768 tokens initially and 1024 on retry; an explicit value applies independently to every evidence attempt. Higher values take longer but do not weaken validation. Ignored in off/audit modes.",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = (GROUNDING_GUARD_TYPE, "STRING")
+    RETURN_NAMES = ("grounding_guard_config", "config_json")
+    FUNCTION = "build"
+    CATEGORY = CATEGORY
+
+    @classmethod
+    def IS_CHANGED(cls, save_detailed_trace: bool = False, **_kwargs: Any):
+        # A requested trace is an output side effect and must be produced for
+        # every queue. Ordinary guard configurations remain normally cacheable.
+        # Comfy passes None here when the widget has been converted to a linked
+        # input, because IS_CHANGED receives literal values only. Conservatively
+        # rerun so a linked true value cannot lose trace side effects.
+        if save_detailed_trace is None or bool(save_detailed_trace):
+            return float("nan")
+        return "grounding-guard-config-v1"
+
+    def build(
+        self,
+        mode: str = "audit",
+        retry_on_uncertain: bool = True,
+        sampling_profile: str = "checkpoint_defaults",
+        seed: int = 0,
+        save_detailed_trace: bool = False,
+        trace_subfolder: str = "diffusiongemma_grounding",
+        external_evidence_json: str = "",
+        evidence_token_budget: str = "auto",
+    ):
+        config = normalize_grounding_guard_config(
+            {
+                "mode": mode,
+                "retry_on_uncertain": retry_on_uncertain,
+                "sampling_profile": sampling_profile,
+                "seed": seed,
+                "save_detailed_trace": save_detailed_trace,
+                "trace_subfolder": trace_subfolder,
+                "external_evidence_json": external_evidence_json,
+                "evidence_token_budget": evidence_token_budget,
+            }
+        )
+        return (config, _json_dumps(config.to_dict()))
+
+
+_DIRECTOR_IMPLEMENTATION_FILES = (
+    "nodes.py",
+    "ltx25_contract.py",
+    "director_cache.py",
+    "grounding_guard.py",
+    "grounding_telemetry.py",
+    "schemas/prompt_packet.schema.json",
+    "schemas/grounding_evidence.schema.json",
+    "schemas/external_evidence.schema.json",
+)
+
+
+def _normalize_director_cache_mode(value: Any) -> str:
+    mode = str(value or "reuse").strip().lower()
+    return mode if mode in DIRECTOR_CACHE_MODE_CHOICES else "reuse"
+
+
+def _director_cache_key(
+    model_config: RuntimeConfig,
+    context: GemmaContext,
+    target_config: TargetProfileConfig | dict[str, Any],
+    guard_config: GroundingGuardConfig | dict[str, Any] | str | None,
+    *,
+    temperature: float,
+    creativity_mode: str,
+    creative_strength: float,
+    thinking_mode: str,
+    max_new_tokens: int,
+) -> str:
+    root = Path(__file__).resolve().parent
+    guard = normalize_grounding_guard_config(guard_config)
+    dependency_versions: dict[str, str] = {}
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        for package_name in (
+            "torch",
+            "transformers",
+            "accelerate",
+            "comfy-kitchen",
+            "safetensors",
+        ):
+            try:
+                dependency_versions[package_name] = version(package_name)
+            except PackageNotFoundError:
+                dependency_versions[package_name] = "not-installed"
+    except Exception:
+        dependency_versions = {
+            "transformers": str(model_config.status.get("transformers_version", "")),
+        }
+    runtime_identity: dict[str, Any] = {
+        "backend": model_config.backend,
+        "dtype": model_config.dtype,
+        "quantization": model_config.quantization,
+        "local_files_only": bool(model_config.local_files_only),
+        "max_memory_gb": float(model_config.max_memory_gb),
+        "temperature": float(model_config.temperature),
+        "fallback_backend": model_config.fallback_backend,
+        "extra_args": model_config.extra_args,
+        "checkpoint": _checkpoint_identity(model_config.model_path, model_config.status),
+    }
+    if model_config.cli_path:
+        runtime_identity["cli"] = _checkpoint_identity(model_config.cli_path, {})
+    identity = {
+        "schema": DIRECTOR_CACHE_KEY_SCHEMA,
+        "compiler_protocol": "native_minimax_h3_prompt_with_provenance/1",
+        "implementation": _implementation_identity(root, _DIRECTOR_IMPLEMENTATION_FILES),
+        "dependency_versions": dependency_versions,
+        "system_prompt_sha256": _canonical_sha256(DEFAULT_MASTER_PROMPT),
+        "runtime": runtime_identity,
+        "context": {
+            "user_prompt": str(context.user_prompt or ""),
+            "source": str(context.source or "none"),
+            "visual_description": str(context.visual_description or ""),
+            "warnings": list(context.warnings),
+            "media_metadata": copy.deepcopy(context.media_metadata),
+            "ordered_processor_tensor_hashes": _ordered_tensor_content_hashes(context.images),
+        },
+        "target_profile": _target_profile_config_to_dict(target_config),
+        "grounding_guard": guard.to_dict(),
+        "generator": {
+            "temperature": float(temperature),
+            "creativity_mode": _normalize_creativity_mode(creativity_mode),
+            "creative_strength": _normalize_creative_strength(creative_strength),
+            "thinking_mode": _normalize_thinking_mode(thinking_mode),
+            "max_new_tokens": int(max_new_tokens),
+            "max_output_chars": 8000,
+        },
+        "result_affecting_environment": {
+            "DG_VIDEO_TRANSPORT": os.environ.get("DG_VIDEO_TRANSPORT", ""),
+            "DG_MAX_DENOISING_STEPS": os.environ.get("DG_MAX_DENOISING_STEPS", ""),
+        },
+    }
+    return _canonical_sha256(identity)
+
+
+def _validated_cached_director_outputs(
+    entry: dict[str, Any],
+    guard: GroundingGuardConfig,
+) -> tuple[dict[str, Any] | None, str]:
+    outputs = entry.get("outputs")
+    if not isinstance(outputs, dict):
+        return None, "outputs_missing"
+    required_string_fields = (
+        "final_json",
+        "reasoning_text",
+        "raw_response",
+        "metadata_json",
+        "grounding_status",
+        "grounding_report_json",
+        "minimax_h3_prompt",
+    )
+    if any(not isinstance(outputs.get(name), str) for name in required_string_fields):
+        return None, "output_type_invalid"
+    if not isinstance(outputs.get("ready_for_generation"), bool):
+        return None, "readiness_type_invalid"
+    try:
+        packet = json.loads(outputs["final_json"])
+        metadata = json.loads(outputs["metadata_json"])
+        report = json.loads(outputs["grounding_report_json"])
+    except Exception as exc:
+        return None, f"output_json_invalid:{type(exc).__name__}"
+    if not isinstance(packet, dict) or not isinstance(metadata, dict) or not isinstance(report, dict):
+        return None, "output_json_root_invalid"
+    packet_metadata = packet.get("metadata")
+    if not isinstance(packet_metadata, dict) or packet_metadata != metadata:
+        return None, "metadata_mismatch"
+    ready = bool(metadata.get("ready_for_generation"))
+    if ready is not outputs["ready_for_generation"]:
+        return None, "readiness_mismatch"
+    if str(packet.get("minimax_h3_prompt", "") or "") != outputs["minimax_h3_prompt"]:
+        return None, "minimax_h3_prompt_mismatch"
+    packet_report = metadata.get("grounding_guard")
+    if not isinstance(packet_report, dict) or packet_report != report:
+        return None, "grounding_report_mismatch"
+    if str(report.get("analysis_status", "not_run")) != outputs["grounding_status"]:
+        return None, "grounding_status_mismatch"
+    decision = str(report.get("decision", ""))
+    if bool(report.get("grounding_guard_would_block")) or decision == "block":
+        return None, "cached_guard_blocked"
+    if guard.mode == "strict" and decision not in {"pass", "not_applicable"}:
+        return None, "strict_guard_decision_invalid"
+    if (
+        guard.mode == "strict"
+        and str(metadata.get("target_profile", "")) == "minimax_h3"
+        and (
+            metadata.get("compiler_output_contract")
+            != "native_minimax_h3_prompt_with_provenance/1"
+            or metadata.get("compiler_output_contract_parse_valid") is not True
+        )
+    ):
+        return None, "strict_h3_compiler_contract_invalid"
+    if not ready:
+        return None, "cached_packet_not_ready"
+    return {
+        **outputs,
+        "packet": packet,
+        "metadata": metadata,
+        "grounding_report": report,
+    }, "hit"
+
+
+def _director_cache_eligibility(
+    packet: dict[str, Any],
+    metadata: dict[str, Any],
+    report: dict[str, Any],
+    target_config: TargetProfileConfig | dict[str, Any],
+    guard: GroundingGuardConfig,
+) -> tuple[bool, str]:
+    if not bool(metadata.get("ready_for_generation")):
+        return False, "packet_not_ready"
+    if bool(metadata.get("used_template_fallback")):
+        return False, "template_fallback"
+    if not bool(metadata.get("json_parse_valid")):
+        return False, "model_packet_not_parseable"
+    if metadata.get("salvage_warning") or metadata.get("plain_text_salvage"):
+        return False, "salvaged_packet"
+    decision = str(report.get("decision", ""))
+    if bool(report.get("grounding_guard_would_block")) or decision == "block":
+        return False, "grounding_guard_blocked"
+    if decision not in {"pass", "not_applicable", "disabled"}:
+        return False, "grounding_not_verified_for_cache"
+    target = _target_profile_config_to_dict(target_config)
+    if target["target_profile"] == "minimax_h3" and not str(packet.get("minimax_h3_prompt", "") or "").strip():
+        return False, "minimax_h3_prompt_empty"
+    if (
+        guard.mode == "strict"
+        and target["target_profile"] == "minimax_h3"
+        and (
+            metadata.get("compiler_output_contract")
+            != "native_minimax_h3_prompt_with_provenance/1"
+            or metadata.get("compiler_output_contract_parse_valid") is not True
+        )
+    ):
+        return False, "strict_h3_compiler_contract_invalid"
+    if guard.mode == "strict" and decision not in {"pass", "not_applicable"}:
+        return False, "strict_grounding_not_verified"
+    return True, "eligible"
+
+
+def _director_runtime_diagnostics(
+    metrics: dict[str, Any],
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    retry_reasons = report.get("retry_reasons") if isinstance(report.get("retry_reasons"), list) else []
+    attempt_count = int(max(0.0, _safe_float(report.get("attempt_count"), 0.0)))
+    model_call_count = int(max(0.0, _safe_float(report.get("model_call_count"), len(metrics.get("calls", [])))))
+    calls = metrics.get("calls") if isinstance(metrics.get("calls"), list) else []
+    metrics["grounding_attempt_count"] = attempt_count
+    metrics["model_call_count"] = max(model_call_count, len(calls))
+    metrics["target_repair_attempt_count"] = sum(
+        1
+        for call in calls
+        if str(call.get("stage", "")).startswith("target_repair_")
+        or str(call.get("stage", "")) == "compiler_retry"
+    )
+    metrics["dialogue_patch_attempt_count"] = sum(
+        1
+        for call in calls
+        if str(call.get("stage", "")).startswith("dialogue_patch_")
+    )
+    metrics["retry_reason_count"] = len(retry_reasons)
+    metrics["grounding_first_pass_accepted"] = bool(
+        str(report.get("decision", "")) == "pass" and attempt_count == 1
+    )
+    return _rounded_director_runtime(metrics)
+
+
+def _director_cache_payload(
+    cache_key: str,
+    packet: dict[str, Any],
+    reasoning_text: str,
+    raw_response: str,
+    metadata: dict[str, Any],
+    grounding_status: str,
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "schema": DIRECTOR_CACHE_SCHEMA,
+        "cache_key": cache_key,
+        "created_at_epoch_seconds": int(time.time()),
+        "outputs": {
+            "final_json": _json_dumps(packet),
+            "reasoning_text": str(reasoning_text or ""),
+            "raw_response": str(raw_response or ""),
+            "metadata_json": _json_dumps(metadata),
+            "grounding_status": str(grounding_status or "not_run"),
+            "grounding_report_json": _json_dumps(report),
+            "minimax_h3_prompt": str(packet.get("minimax_h3_prompt", "") or ""),
+            "ready_for_generation": bool(metadata.get("ready_for_generation")),
+        },
+    }
 
 
 class DiffusionGemmaCoTGenerator:
@@ -6882,14 +15183,26 @@ class DiffusionGemmaCoTGenerator:
                         "min": 0.0,
                         "max": 2.0,
                         "step": 0.05,
-                        "tooltip": "Generation randomness for this CoT pass. Rewrites GGUF --temp without changing the loader node.",
+                        "tooltip": "GGUF compatibility temperature. Rewrites GGUF --temp; guarded in-process DiffusionGemma uses its native 0.8-to-0.4 sampling profile instead.",
                     },
                 ),
                 "creativity_mode": (
                     ["faithful", "editorial", "cinematic", "concept_art", "wild"],
-                    {"default": "editorial"},
+                    {
+                        "default": "editorial",
+                        "tooltip": "All five modes apply to LTX I2V/FLF. A first-frame anchor fixes only its opening instant; an explicit camera path or static/locked request always wins. When future motion is unspecified, non-faithful modes may author mode-appropriate dynamic continuous choreography. This does not change sampling randomness, temperature, or seed.",
+                    },
                 ),
-                "creative_strength": ("FLOAT", {"default": 0.6, "min": 0.0, "max": 1.5, "step": 0.05}),
+                "creative_strength": (
+                    "FLOAT",
+                    {
+                        "default": 0.6,
+                        "min": 0.0,
+                        "max": 1.5,
+                        "step": 0.05,
+                        "tooltip": "Intensity inside the selected creativity mode: 0-0.05 faithful, up to 0.35 subtle, up to 0.8 moderate, up to 1.15 strong, then maximal. For LTX this also scales continuous camera-path ambition; it does not randomize output or authorize extra cuts, actors, or unrelated actions.",
+                    },
+                ),
                 "thinking_mode": (["auto", "on", "off"], {"default": "auto"}),
                 "max_new_tokens": (
                     "INT",
@@ -6901,16 +15214,47 @@ class DiffusionGemmaCoTGenerator:
                         "tooltip": "Output budget. Detailed MiniMax H3 storyboards and Ideogram JSON benefit from 1024 or more tokens.",
                     },
                 ),
+                "director_cache_mode": (
+                    DIRECTOR_CACHE_MODE_CHOICES,
+                    {
+                        "default": "reuse",
+                        "tooltip": "reuse keeps an unchanged graph branch cached and can serve a verified disk result after restart; refresh recomputes and replaces an eligible disk result; off recomputes every queue without disk caching. Refresh does not randomize: identical inputs plus a fixed Director seed are intentionally reproducible. Select refresh once to retry an unchanged blocked result.",
+                    },
+                ),
+            },
+            "optional": {
+                "grounding_guard_config": (GROUNDING_GUARD_TYPE,),
             },
             "hidden": {
                 "unique_id": "UNIQUE_ID",
             },
         }
 
-    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
-    RETURN_NAMES = ("final_json", "reasoning_text", "raw_response", "metadata_json")
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = (
+        "final_json",
+        "reasoning_text",
+        "raw_response",
+        "metadata_json",
+        "grounding_status",
+        "grounding_report_json",
+    )
     FUNCTION = "generate"
     CATEGORY = CATEGORY
+
+    @classmethod
+    def IS_CHANGED(cls, director_cache_mode: str = "reuse", **_kwargs: Any):
+        # In reuse mode, let Comfy preserve an unchanged branch in memory. This
+        # is essential for multi-model graphs: editing an LTX-only control must
+        # not invalidate an independent H3 Director and sampler chain. The
+        # contract revision invalidates that native entry after implementation
+        # changes, while input signatures still cover all graph dependencies.
+        # Refresh and off are explicit every-queue execution modes.
+        if director_cache_mode is None:
+            return float("nan")
+        if _normalize_director_cache_mode(director_cache_mode) == "reuse":
+            return f"director-reuse:{DIRECTOR_EXECUTION_CONTRACT_REVISION}"
+        return float("nan")
 
     def generate(
         self,
@@ -6922,23 +15266,166 @@ class DiffusionGemmaCoTGenerator:
         creative_strength: float,
         thinking_mode: str,
         max_new_tokens: int = 1024,
+        director_cache_mode: str = "reuse",
+        grounding_guard_config: GroundingGuardConfig | dict[str, Any] | str | None = None,
         unique_id: str | None = None,
     ):
+        director_start = time.perf_counter()
+        cache_mode = _normalize_director_cache_mode(director_cache_mode)
         runtime_config = _runtime_config_with_temperature(model_config, temperature)
-        packet, raw_output, reasoning_text, _fallback_reason, _parse_valid, _salvage_warning, metadata = _run_generation_packet(
-            runtime_config,
-            gemma_context,
-            target_profile_config,
-            DEFAULT_MASTER_PROMPT,
-            True,
-            int(max_new_tokens),
-            8000,
-            creativity_mode,
-            creative_strength,
-            thinking_mode,
-            node_id=str(unique_id) if unique_id is not None else None,
-        )
-        return (_json_dumps(packet), reasoning_text, raw_output, _json_dumps(metadata))
+        guard = normalize_grounding_guard_config(grounding_guard_config)
+        metrics = _new_director_runtime_metrics(cache_mode)
+        metric_token = _CURRENT_DIRECTOR_RUNTIME.set(metrics)
+        cache_key = ""
+        cache_info: dict[str, Any] = {
+            "schema": DIRECTOR_CACHE_SCHEMA,
+            "mode": cache_mode,
+            "hit": False,
+            "status": "disabled" if cache_mode == "off" else "pending",
+        }
+        try:
+            cached_outputs: dict[str, Any] | None = None
+            cache_allowed = cache_mode != "off" and not guard.save_detailed_trace
+            if guard.save_detailed_trace:
+                cache_info["status"] = "bypassed_for_detailed_trace"
+            if cache_allowed:
+                lookup_start = time.perf_counter()
+                try:
+                    cache_key = _director_cache_key(
+                        runtime_config,
+                        gemma_context,
+                        target_profile_config,
+                        guard,
+                        temperature=temperature,
+                        creativity_mode=creativity_mode,
+                        creative_strength=creative_strength,
+                        thinking_mode=thinking_mode,
+                        max_new_tokens=int(max_new_tokens),
+                    )
+                    cache_info["key"] = cache_key
+                    if cache_mode == "reuse":
+                        entry, load_status = _load_director_cache_entry(cache_key)
+                        cache_info["status"] = load_status
+                        if entry is not None:
+                            cached_outputs, validation_status = _validated_cached_director_outputs(
+                                entry,
+                                guard,
+                            )
+                            cache_info["status"] = validation_status
+                    else:
+                        cache_info["status"] = "refresh_requested"
+                except Exception as exc:
+                    cache_info["status"] = f"cache_key_or_read_error:{type(exc).__name__}"
+                    cache_info["error"] = str(exc)[:500]
+                    cached_outputs = None
+                finally:
+                    metrics["cache_lookup_seconds"] = time.perf_counter() - lookup_start
+
+            if cached_outputs is not None:
+                metrics["cache_hit"] = True
+                cache_info["hit"] = True
+                cache_info["status"] = "hit"
+                # Preserve unload-before-H3 even if another node left a
+                # compatible runtime resident before this disk-cache hit.
+                _maybe_unload(runtime_config)
+                packet = cached_outputs["packet"]
+                metadata = cached_outputs["metadata"]
+                report = cached_outputs["grounding_report"]
+                metrics["total_director_seconds"] = time.perf_counter() - director_start
+                runtime_diagnostics = _director_runtime_diagnostics(metrics, report)
+                cache_info["lookup_seconds"] = runtime_diagnostics["cache_lookup_seconds"]
+                metadata["director_runtime"] = runtime_diagnostics
+                metadata["director_cache"] = copy.deepcopy(cache_info)
+                packet["metadata"] = metadata
+                return (
+                    _json_dumps(packet),
+                    cached_outputs["reasoning_text"],
+                    cached_outputs["raw_response"],
+                    _json_dumps(metadata),
+                    cached_outputs["grounding_status"],
+                    _json_dumps(report),
+                )
+
+            peak_tracking = _reset_director_peak_vram()
+            packet, raw_output, reasoning_text, _fallback_reason, _parse_valid, _salvage_warning, metadata = _run_generation_packet(
+                runtime_config,
+                gemma_context,
+                target_profile_config,
+                DEFAULT_MASTER_PROMPT,
+                True,
+                int(max_new_tokens),
+                8000,
+                creativity_mode,
+                creative_strength,
+                thinking_mode,
+                node_id=str(unique_id) if unique_id is not None else None,
+                grounding_guard_config=guard,
+            )
+            if peak_tracking:
+                metrics["peak_vram_mb"] = _director_peak_vram_mb()
+            report = metadata.get("grounding_guard") if isinstance(metadata.get("grounding_guard"), dict) else {}
+            grounding_status = str(report.get("analysis_status", "not_run"))
+            if cache_allowed and cache_key:
+                eligible, eligibility_reason = _director_cache_eligibility(
+                    packet,
+                    metadata,
+                    report,
+                    target_profile_config,
+                    guard,
+                )
+                cache_info["eligible"] = bool(eligible)
+                cache_info["eligibility_reason"] = eligibility_reason
+            else:
+                eligible = False
+                cache_info["eligible"] = False
+                cache_info.setdefault("eligibility_reason", cache_info["status"])
+
+            metrics["total_director_seconds"] = time.perf_counter() - director_start
+            runtime_diagnostics = _director_runtime_diagnostics(metrics, report)
+            cache_info["lookup_seconds"] = runtime_diagnostics["cache_lookup_seconds"]
+            metadata["director_runtime"] = runtime_diagnostics
+            metadata["director_cache"] = copy.deepcopy(cache_info)
+            packet["metadata"] = metadata
+
+            if eligible:
+                write_start = time.perf_counter()
+                try:
+                    payload = _director_cache_payload(
+                        cache_key,
+                        packet,
+                        reasoning_text,
+                        raw_output,
+                        metadata,
+                        grounding_status,
+                        report,
+                    )
+                    _save_director_cache_entry(cache_key, payload)
+                    cache_info["stored"] = True
+                    cache_info["status"] = "stored"
+                except Exception as exc:
+                    cache_info["stored"] = False
+                    cache_info["status"] = f"write_error:{type(exc).__name__}"
+                    cache_info["error"] = str(exc)[:500]
+                finally:
+                    metrics["cache_write_seconds"] = time.perf_counter() - write_start
+
+            metrics["total_director_seconds"] = time.perf_counter() - director_start
+            runtime_diagnostics = _director_runtime_diagnostics(metrics, report)
+            cache_info["lookup_seconds"] = runtime_diagnostics["cache_lookup_seconds"]
+            cache_info["write_seconds"] = runtime_diagnostics["cache_write_seconds"]
+            metadata["director_runtime"] = runtime_diagnostics
+            metadata["director_cache"] = copy.deepcopy(cache_info)
+            packet["metadata"] = metadata
+            return (
+                _json_dumps(packet),
+                reasoning_text,
+                raw_output,
+                _json_dumps(metadata),
+                grounding_status,
+                _json_dumps(report),
+            )
+        finally:
+            _CURRENT_DIRECTOR_RUNTIME.reset(metric_token)
 
 
 def _splatstage_blueprint_schema_path() -> Path:
@@ -7800,6 +16287,13 @@ class DiffusionGemmaJSONSplitter:
                         "tooltip": "Used only for the splitter's resolution_width/resolution_height outputs. Matches Resolution Selector multiple.",
                     },
                 ),
+                "resolution_aspect_ratio": (
+                    list(RESOLUTION_SELECTOR_ASPECT_CHOICES),
+                    {
+                        "default": RESOLUTION_SELECTOR_AUTO,
+                        "tooltip": "Aspect ratio used by resolution_width/resolution_height. Auto matches an attached LTX first frame, uses the Ideogram target ratio, or defaults unconditioned LTX to 16:9. Select a ratio here to override it explicitly.",
+                    },
+                ),
             },
         }
 
@@ -7818,6 +16312,8 @@ class DiffusionGemmaJSONSplitter:
         "INT",
         "BOOLEAN",
         "STRING",
+        "STRING",
+        "STRING",
     )
     RETURN_NAMES = (
         "ltx_prompt",
@@ -7834,6 +16330,8 @@ class DiffusionGemmaJSONSplitter:
         "resolution_height",
         "ready_for_generation",
         "minimax_h3_prompt",
+        "candidate_ltx_prompt",
+        "candidate_negative_prompt",
     )
     FUNCTION = "split"
     CATEGORY = CATEGORY
@@ -7846,6 +16344,7 @@ class DiffusionGemmaJSONSplitter:
         fallback_prompt: str = "",
         resolution_megapixels: float = 2.0,
         resolution_multiple: int = 8,
+        resolution_aspect_ratio: str = RESOLUTION_SELECTOR_AUTO,
     ):
         split_start = time.perf_counter()
         context = gemma_context if isinstance(gemma_context, GemmaContext) else _gemma_context_from_media(fallback_prompt)
@@ -7864,14 +16363,35 @@ class DiffusionGemmaJSONSplitter:
             packet, is_valid, warning = strict_packet, True, ""
         packet_metadata_for_split = packet.setdefault("metadata", {}) if isinstance(packet, dict) else {}
         if isinstance(packet_metadata_for_split, dict):
-            packet_metadata_for_split["json_parse_valid"] = bool(strict_packet is not None)
+            if "model_output_json_parse_valid" not in packet_metadata_for_split:
+                packet_metadata_for_split["model_output_json_parse_valid"] = bool(
+                    packet_metadata_for_split.get(
+                        "json_parse_valid",
+                        strict_packet is not None,
+                    )
+                )
+            packet_metadata_for_split["splitter_input_json_valid"] = bool(
+                strict_packet is not None
+            )
             if warning:
                 packet_metadata_for_split["salvage_warning"] = warning
-        ltx_prompt, ideogram_prompt, negative_prompt, scene_segments_json, local_prompts, segment_lengths, aspect_ratio, packet_metadata, minimax_h3_prompt = _packet_to_prompt_outputs(
+        ltx_prompt, ideogram_prompt, negative_prompt, scene_segments_json, local_prompts, segment_lengths, packet_aspect_ratio, packet_metadata, minimax_h3_prompt = _packet_to_prompt_outputs(
             packet,
             context,
             target,
             8000,
+        )
+        # Preserve diagnostic copies before the fail-closed routing outputs are
+        # blanked. These appended sockets are preview-only: native generation
+        # must continue to consume slots 0/2 through a Generation Gate.
+        candidate_ltx_prompt = ltx_prompt
+        candidate_negative_prompt = negative_prompt
+        target_dict = _target_profile_config_to_dict(target)
+        aspect_ratio, resolution_aspect_ratio_source = _splitter_resolution_aspect_ratio(
+            resolution_aspect_ratio,
+            context,
+            target_dict,
+            packet_aspect_ratio,
         )
         resolution_selector_preset = _resolution_selector_preset(aspect_ratio)
         resolution_width, resolution_height = _resolution_selector_dimensions(
@@ -7893,8 +16413,9 @@ class DiffusionGemmaJSONSplitter:
         metadata.update(
             {
                 "splitter_json_valid": bool(is_valid and ready_for_generation),
+                "splitter_input_json_valid": bool(strict_packet is not None),
                 "splitter_warning": warning,
-                "target_profile": _target_profile_config_to_dict(target)["target_profile"],
+                "target_profile": target_dict["target_profile"],
                 "aspect_ratio": aspect_ratio,
                 "ready_for_generation": ready_for_generation,
                 "blocked_reasons": blocked_reasons,
@@ -7903,6 +16424,21 @@ class DiffusionGemmaJSONSplitter:
                 "resolution_height": resolution_height,
                 "resolution_megapixels": max(0.1, min(16.0, _safe_float(resolution_megapixels, 2.0))),
                 "resolution_multiple": int(max(8, min(128, _safe_float(resolution_multiple, 8)))),
+                "resolution_aspect_ratio_requested": str(
+                    resolution_aspect_ratio or RESOLUTION_SELECTOR_AUTO
+                ),
+                "resolution_aspect_ratio_source": resolution_aspect_ratio_source,
+                "candidate_prompt_diagnostic_only": True,
+                "candidate_ltx_prompt_sha256": (
+                    hashlib.sha256(candidate_ltx_prompt.encode("utf-8")).hexdigest()
+                    if candidate_ltx_prompt
+                    else ""
+                ),
+                "candidate_negative_prompt_sha256": (
+                    hashlib.sha256(candidate_negative_prompt.encode("utf-8")).hexdigest()
+                    if candidate_negative_prompt
+                    else ""
+                ),
                 "splitter_timing": {
                     "split_seconds": round(time.perf_counter() - split_start, 3),
                     "input_chars": len(str(final_json or "")),
@@ -7924,7 +16460,84 @@ class DiffusionGemmaJSONSplitter:
             resolution_height,
             ready_for_generation,
             minimax_h3_prompt,
+            candidate_ltx_prompt,
+            candidate_negative_prompt,
         )
+
+
+_LTX25_REASON_MESSAGES = {
+    "ltx_h3_reference_context_incompatible": "LTX-2.5 is connected to an H3 Reference Context. Use DiffusionGemma Context Hub; leave both frame sockets empty for T2V, connect image for I2V, or connect image plus last_frame_image for FLF.",
+    "ltx_t2v_has_conditioning_frame": "Text-to-video mode has a conditioning frame attached. Disconnect the frame or select Image to video / First + last frame.",
+    "ltx_i2v_first_frame_missing": "Image-to-video needs a first-frame image in Context Hub's image socket.",
+    "ltx_flf_first_frame_missing": "First+last-frame mode needs a first-frame image in Context Hub's image socket.",
+    "ltx_flf_last_frame_missing": "First+last-frame mode needs an image in Context Hub's last_frame_image socket.",
+    "ltx_first_frame_grounding_incomplete": "The first-frame analysis did not verify enough subject/setting/composition facts. Re-run Grounding Guard or provide a factual visual description.",
+    "ltx_last_frame_grounding_incomplete": "The last-frame analysis did not verify enough subject/setting/composition facts. Re-run Grounding Guard or provide a factual visual description.",
+    "ltx_first_frame_prompt_conflict": "The generated opening contradicts the verified first frame (for example day/night, interior/exterior, or close-up/wide framing). Revise the brief or remove the conditioning frame.",
+    "ltx_conditioned_mode_requires_single_continuous_take": "I2V and first+last-frame prompts must use one continuous take; remove cuts or switch to T2V.",
+    "ltx_unspecified_rapid_cuts": "Replace vague rapid/quick cuts with a small number of explicit shot changes, or use one continuous shot.",
+    "ltx_shot_scale_missing": "Each LTX-2.5 shot needs an opening shot type: extreme wide shot, wide shot, medium shot, medium close-up, close-up, or extreme close-up. An ending scale does not replace the opening type.",
+    "ltx_camera_state_missing": "Each LTX-2.5 shot needs an explicit camera state: either a static/locked hold or a physically continuous camera path.",
+    "ltx_viewpoint_missing": "Each LTX-2.5 shot needs a viewpoint relative to the subject, such as eye-level front view, low-angle side view, or overhead.",
+    "ltx_shot_count_exceeds_duration_budget": "The prompt asks for more shots than fit the selected duration. Remove cuts or increase duration.",
+    "ltx_camera_complexity_exceeds_duration_budget": "An older cached LTX validation packet applied the retired numeric camera-move limit. Refresh the Director prompt; compatible motion phases inside one continuous path are now advisory.",
+    "ltx_action_density_exceeds_duration_budget": "The prompt contains too many major action beats for the selected duration.",
+    "ltx_audio_density_exceeds_duration_budget": "The prompt contains too many independent sound layers for the selected duration.",
+    "ltx_speech_exceeds_duration_budget": "The quoted speech is too long to be spoken clearly within the selected duration.",
+}
+
+_MINIMAX_H3_REASON_MESSAGES = {
+    "minimax_h3_ref_subject_count_mismatch": (
+        "MiniMax H3 Ref2VA returned the wrong number of semantic <Subject N> labels. Set H3 Reference Context's "
+        "expected_subject_count to 0 for Auto, or keep the exact count and queue again after Director repair."
+    ),
+    "minimax_h3_non_diegetic_music_invalid": (
+        "MiniMax H3 returned the malformed music sentinel '/A'. Use exactly 'N/A' when no score is present, or provide a complete music description."
+    ),
+    "minimax_h3_prompt_contains_grounding_role_annotation": (
+        "MiniMax H3 copied a host-only dg grounding-role annotation into the native prompt. Remove the complete or dangling dg annotation and queue again."
+    ),
+}
+
+
+def _friendly_generation_block_reasons(reasons: list[str], metadata: dict[str, Any]) -> list[str]:
+    diagnostics = metadata.get("ltx25_contract") if isinstance(metadata.get("ltx25_contract"), dict) else {}
+    complexity = diagnostics.get("complexity") if isinstance(diagnostics.get("complexity"), dict) else {}
+    observed = complexity.get("observed") if isinstance(complexity.get("observed"), dict) else {}
+    budget = complexity.get("budget") if isinstance(complexity.get("budget"), dict) else {}
+    messages: list[str] = []
+    for reason in reasons:
+        message = _LTX25_REASON_MESSAGES.get(
+            reason,
+            _MINIMAX_H3_REASON_MESSAGES.get(reason, reason),
+        )
+        if reason == "ltx_shot_count_exceeds_duration_budget" and observed and budget:
+            message += f" Detected {observed.get('estimated_shots', '?')}; limit {budget.get('max_shots', '?')}."
+        elif reason == "ltx_camera_complexity_exceeds_duration_budget" and observed and budget:
+            matches = observed.get("camera_motion_matches")
+            phrases = [
+                str(item.get("text", "")).strip()
+                for item in matches
+                if isinstance(item, dict) and str(item.get("text", "")).strip()
+            ] if isinstance(matches, list) else []
+            if phrases:
+                message += f" Retired matcher phrases: {', '.join(phrases)}."
+        elif reason == "ltx_action_density_exceeds_duration_budget" and observed and budget:
+            message += f" Detected {observed.get('distinct_major_actions', '?')}; recommended limit {budget.get('max_major_actions', '?')}."
+        elif reason == "minimax_h3_ref_subject_count_mismatch":
+            expected = _normalize_minimax_h3_expected_subject_count(
+                metadata.get("minimax_h3_expected_subject_count", 0)
+            )
+            actual = int(
+                max(
+                    0,
+                    _safe_float(metadata.get("minimax_h3_actual_subject_count"), 0.0),
+                )
+            )
+            if expected:
+                message += f" Expected {expected}; generated {actual}."
+        messages.append(message)
+    return messages
 
 
 class DiffusionGemmaGenerationGate:
@@ -7946,17 +16559,76 @@ class DiffusionGemmaGenerationGate:
     CATEGORY = CATEGORY
 
     def gate(self, prompt: str, ready_for_generation: bool, metadata_json: str = ""):
+        metadata = _extract_json_object(metadata_json) or {}
+        guard_blocked, guard_reasons, guard_report = _strict_grounding_guard_block(
+            metadata
+        )
+        if guard_blocked:
+            details = ", ".join(guard_reasons)
+            message = "DiffusionGemma Grounding Guard blocked generation."
+            if details:
+                message += f" Guard reasons: {details}."
+            validation = (
+                guard_report.get("validation")
+                if isinstance(guard_report.get("validation"), dict)
+                else {}
+            )
+            diagnostics = _reason_strings(validation.get("errors"))
+            diagnostics.extend(
+                reason
+                for reason in _reason_strings(guard_report.get("retry_reasons"))
+                if reason not in diagnostics
+            )
+            if diagnostics:
+                displayed = diagnostics[:8]
+                diagnostic_text = ", ".join(reason[:320] for reason in displayed)
+                if len(diagnostics) > len(displayed):
+                    diagnostic_text += f", plus {len(diagnostics) - len(displayed)} more"
+                message += f" Guard details: {diagnostic_text}."
+            message += " Fix the grounding issue and queue again."
+            raise ValueError(message)
         if not bool(ready_for_generation):
-            metadata = _extract_json_object(metadata_json) or {}
-            blocked_reasons = metadata.get("blocked_reasons") if isinstance(metadata.get("blocked_reasons"), list) else []
-            details = ", ".join(str(reason) for reason in blocked_reasons if str(reason).strip())
+            blocked_reasons = _reason_strings(metadata.get("blocked_reasons"))
+            details = " ".join(_friendly_generation_block_reasons(blocked_reasons, metadata))
             message = "DiffusionGemma blocked generation because the prompt did not pass validation."
             if details:
-                message += f" Fix these issues and queue again: {details}."
+                message += f" Fix these issues and queue again: {details}"
             raise ValueError(message)
         if not str(prompt or "").strip():
             raise ValueError("DiffusionGemma blocked generation because the validated prompt is empty.")
         return (str(prompt),)
+
+
+class DiffusionGemmaBranchGenerationGate:
+    """Fail closed for one branch without aborting independent Comfy outputs."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return copy.deepcopy(DiffusionGemmaGenerationGate.INPUT_TYPES())
+
+    RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
+    RETURN_NAMES = ("prompt", "status", "ready")
+    FUNCTION = "gate"
+    CATEGORY = CATEGORY
+
+    def gate(self, prompt: str, ready_for_generation: bool, metadata_json: str = ""):
+        try:
+            validated_prompt = DiffusionGemmaGenerationGate().gate(
+                prompt,
+                ready_for_generation,
+                metadata_json,
+            )[0]
+        except ValueError as exc:
+            # A message-less ExecutionBlocker prevents only consumers of the
+            # prompt output from running.  The status output remains available,
+            # and unrelated comparison branches continue normally.
+            status = str(exc)
+            status += (
+                " If this unchanged branch should retry, select refresh once on "
+                "its CoT Generator, queue it, then return the setting to reuse."
+            )
+            return (ExecutionBlocker(None), status, False)
+        return (validated_prompt, "DiffusionGemma branch is ready for generation.", True)
 
 
 class DiffusionGemmaPromptBuilder:
@@ -8751,22 +17423,36 @@ NODE_CLASS_MAPPINGS = {
     "DiffusionGemmaModelLoader": DiffusionGemmaModelLoader,
     "DiffusionGemmaContextHub": DiffusionGemmaContextHub,
     "DiffusionGemmaH3ReferenceContext": DiffusionGemmaH3ReferenceContext,
+    "DiffusionGemmaReferencePrep": DiffusionGemmaReferencePrep,
+    "DiffusionGemmaH3ReferencePairPrep": DiffusionGemmaH3ReferencePairPrep,
     "DiffusionGemmaTargetProfile": DiffusionGemmaTargetProfile,
+    "DiffusionGemmaLTX25TargetProfile": DiffusionGemmaLTX25TargetProfile,
+    "DiffusionGemmaMiniMaxH3TargetProfile": DiffusionGemmaMiniMaxH3TargetProfile,
+    "DiffusionGemmaIdeogram4TargetProfile": DiffusionGemmaIdeogram4TargetProfile,
+    "DiffusionGemmaGroundingGuardSettings": DiffusionGemmaGroundingGuardSettings,
     "DiffusionGemmaCoTGenerator": DiffusionGemmaCoTGenerator,
     "DiffusionGemmaSplatStagePlanner": DiffusionGemmaSplatStagePlanner,
     "DiffusionGemmaSplatStageEfficientPlanner": DiffusionGemmaSplatStageEfficientPlanner,
     "DiffusionGemmaJSONSplitter": DiffusionGemmaJSONSplitter,
     "DiffusionGemmaGenerationGate": DiffusionGemmaGenerationGate,
+    "DiffusionGemmaBranchGenerationGate": DiffusionGemmaBranchGenerationGate,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "DiffusionGemmaModelLoader": "DiffusionGemma Model Loader (Advanced)",
     "DiffusionGemmaContextHub": "DiffusionGemma Context Hub",
     "DiffusionGemmaH3ReferenceContext": "DiffusionGemma H3 Reference Context",
-    "DiffusionGemmaTargetProfile": "DiffusionGemma Target Profile",
+    "DiffusionGemmaReferencePrep": "DiffusionGemma Reference Prep",
+    "DiffusionGemmaH3ReferencePairPrep": "DiffusionGemma H3 Reference Pair Prep",
+    "DiffusionGemmaTargetProfile": "DiffusionGemma Target Profile (Legacy — all models)",
+    "DiffusionGemmaLTX25TargetProfile": "DiffusionGemma LTX-2.5 Target Profile",
+    "DiffusionGemmaMiniMaxH3TargetProfile": "DiffusionGemma MiniMax-H3 Target Profile",
+    "DiffusionGemmaIdeogram4TargetProfile": "DiffusionGemma Ideogram 4 Target Profile",
+    "DiffusionGemmaGroundingGuardSettings": "DiffusionGemma Grounding Guard Settings",
     "DiffusionGemmaCoTGenerator": "DiffusionGemma CoT Generator",
     "DiffusionGemmaSplatStagePlanner": "DiffusionGemma SplatStage Planner (Experimental)",
     "DiffusionGemmaSplatStageEfficientPlanner": "DiffusionGemma SplatStage Efficient Planner (Experimental)",
     "DiffusionGemmaJSONSplitter": "DiffusionGemma JSON Splitter",
     "DiffusionGemmaGenerationGate": "DiffusionGemma Generation Gate",
+    "DiffusionGemmaBranchGenerationGate": "DiffusionGemma Branch Generation Gate",
 }

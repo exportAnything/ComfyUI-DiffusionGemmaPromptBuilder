@@ -4,13 +4,13 @@
 
 # ComfyUI DiffusionGemma Prompt Builder
 
-DiffusionGemma Director provides a stable five-node prompt-authoring core for ComfyUI, with two stable Director companion nodes. The package also exports two experimental SplatStage motion-planning nodes. DiffusionGemma writes and validates prompts or blueprints; it is not the downstream image or video sampler.
+DiffusionGemma Director provides a stable five-node prompt-authoring core for ComfyUI: choose one model-specific Target Profile node between Context Hub and the shared Director/validation path. Four stable Director companion nodes and two optional reference-preparation nodes extend that core. The package also exports two experimental SplatStage motion-planning nodes. DiffusionGemma writes and validates prompts or blueprints; it is not the downstream image or video sampler.
 
 The primary stable workflow is the working LTX 2.3 character motion-transfer graph in `examples/07_ltx23_character_motion_transfer.json`. Additional Director examples cover native MiniMax H3 T2VA and Ref2VA paths.
 
 ## Exported Nodes
 
-Nine nodes are registered in ComfyUI. Their stable and experimental surfaces are intentionally separate.
+Sixteen nodes are registered in ComfyUI. Their stable, compatibility, optional, and experimental surfaces are intentionally separate.
 
 ### Stable Director Assistant
 
@@ -18,14 +18,26 @@ The five-node core path used by the primary LTX workflow is:
 
 - `DiffusionGemmaModelLoader` - loads the local Transformers/NVFP4 DiffusionGemma runtime.
 - `DiffusionGemmaContextHub` - combines user text, optional image/video inputs, and optional `visual_description` into one `DG_CONTEXT`.
-- `DiffusionGemmaTargetProfile` - stores the LTX, Ideogram4, or MiniMax H3 target plus audio, duration, aspect ratio, and negative prompt settings.
+- Choose exactly one model-specific target node:
+  - `DiffusionGemmaLTX25TargetProfile` - LTX generation mode, duration, style, joint audio/video guidance, and negative prompt controls.
+  - `DiffusionGemmaMiniMaxH3TargetProfile` - H3 T2VA/Ref2VA mode, duration, audio, shot count, dialogue, and integrated exclusion controls.
+  - `DiffusionGemmaIdeogram4TargetProfile` - image aspect ratio, render style, exact visible text, JSON/prose representation, and negative prompt controls. It deliberately has no duration or audio widgets.
 - `DiffusionGemmaCoTGenerator` - asks DiffusionGemma for the final prompt packet and returns final JSON plus debug outputs.
 - `DiffusionGemmaJSONSplitter` - turns the final JSON into LTX, Ideogram4, or MiniMax H3 prompt output plus metadata, resolution, segment, and readiness outputs.
 
-Two stable companions extend that core without changing it:
+Four stable companions extend that core without changing it:
 
-- `DiffusionGemmaH3ReferenceContext` - binds an ordered H3 asset-role manifest and optional picture/video evidence into a Ref2VA-aware `DG_CONTEXT`.
+- `DiffusionGemmaH3ReferenceContext` - binds an ordered H3 asset-role manifest and optional picture/video evidence into a Ref2VA-aware `DG_CONTEXT`, with an optional exact semantic-Subject count.
+- `DiffusionGemmaGroundingGuardSettings` - configures visual-transport checks, structured evidence validation, bounded retry, and optional fail-closed behavior through `DG_GROUNDING_GUARD_CONFIG`.
 - `DiffusionGemmaGenerationGate` - fails closed when validation says a prompt is not ready, preventing an invalid prompt from reaching a downstream generator.
+- `DiffusionGemmaBranchGenerationGate` - provides the same validation for comparison graphs, but blocks only its own prompt output and exposes a diagnostic status instead of canceling independent model branches. This isolation applies to validation blockers; an uncaught sampler, CUDA, or out-of-memory error can still abort a shared queue.
+
+### Optional Reference Preparation
+
+- `DiffusionGemmaReferencePrep` - resizes one image for Director analysis, with source-aspect preservation, optional center crop, and upscaling disabled by default.
+- `DiffusionGemmaH3ReferencePairPrep` - keeps two H3 references on separate sockets and shares one downscale-only pixel budget between them. It preserves each aspect ratio and reports the resulting dimensions and packed-reference-row estimate.
+
+These nodes appear under `prompt/diffusiongemma/optional`. The pair node affects only H3 image-reference conditioning; it does not resize the generated video or reduce its duration or sampler steps.
 
 ### Experimental Motion Planning
 
@@ -36,7 +48,7 @@ These larger planners are exported for opt-in SplatStage work, but they are not 
 
 Both are labeled `(Experimental)` and appear under `prompt/diffusiongemma/experimental-motion-planning` in ComfyUI. Their schemas ship with this repository, while executing a resulting show still requires the appropriate downstream SplatStage workflow and nodes.
 
-Older compatibility and utility classes remain in source where exported nodes reuse their behavior internally, but they are not registered. The `ltx_reframe.py` module and LTX reframe workflows are retained as unexported prototypes; the retired `ltx_reframe_layout.js` frontend is not part of this release.
+The former universal `DiffusionGemmaTargetProfile` remains registered and marked deprecated so existing saved workflows continue to load with their exact widget order. New workflows should use one of the three model-specific targets. Other compatibility and utility classes remain in source where exported nodes reuse their behavior internally. The `ltx_reframe.py` module and LTX reframe workflows are retained as unexported prototypes; the retired `ltx_reframe_layout.js` frontend is not part of this release.
 
 ## Packaged Workflow
 
@@ -81,22 +93,58 @@ For custom workflows, the core DiffusionGemma path is:
 ```text
 Text String -> DiffusionGemma Context Hub
 Image or Video -> DiffusionGemma Context Hub
-DiffusionGemma Target Profile -> DiffusionGemma CoT Generator
+One model-specific Target Profile -> DiffusionGemma CoT Generator
 DiffusionGemma Model Loader (Advanced) -> DiffusionGemma CoT Generator
 DiffusionGemma Context Hub -> DiffusionGemma CoT Generator
+DiffusionGemma Grounding Guard Settings -> DiffusionGemma CoT Generator (optional; strict for flagship workflows)
 DiffusionGemma CoT Generator.final_json -> DiffusionGemma JSON Splitter
-DiffusionGemma JSON Splitter.ltx_prompt -> LTX positive prompt input
+DiffusionGemma JSON Splitter.ltx_prompt -> DiffusionGemma Generation Gate.prompt
+DiffusionGemma JSON Splitter.ready_for_generation -> DiffusionGemma Generation Gate.ready_for_generation
+DiffusionGemma JSON Splitter.metadata_json -> DiffusionGemma Generation Gate.metadata_json
+DiffusionGemma Generation Gate.prompt -> LTX positive prompt input
 DiffusionGemma JSON Splitter.negative_prompt -> LTX negative prompt input
-DiffusionGemma JSON Splitter.ready_for_generation -> generation gate or manual check
 ```
+
+Use the original `DiffusionGemma Generation Gate` for a single generation branch: an invalid packet raises a workflow error and makes the failed validation impossible to overlook. For side-by-side workflows, use one `DiffusionGemma Branch Generation Gate` per model. Its `prompt` output still fails closed with a branch-local `ExecutionBlocker`, while its `status` output explains the validation result and independent ready branches are allowed to continue. Connect only the branch gate's `prompt` output to that model's sampler, and connect `status` to `Preview Any` so a silently blocked branch remains diagnosable. This isolates packet-validation failures only; queue LTX and H3 as separate **Run Branch** jobs when CUDA, OOM, or sampler-failure isolation matters.
 
 Use `image_identity_video_control` on the Context Hub when the reference image should define the output subject while the video provides motion, pose, camera, depth, Canny/edge layout, blocking, and timing.
 
-For MiniMax H3, select `minimax_h3` on the same Target Profile node and wire that same `target_profile_config` to both the CoT Generator and JSON Splitter:
+### LTX-2.5 mode selection
+
+Use `DiffusionGemma LTX-2.5 Target Profile` and keep `generation_mode` on `Auto (recommended)` for normal use:
+
+- No Context Hub frame sockets connected selects text-to-video.
+- `image` connected selects image-to-video and treats it as the exact first frame.
+- `image` plus the dedicated `last_frame_image` socket selects first+last-frame video.
+- A source video or the existing `image_identity_video_control` mode keeps the backward-compatible source-video compiler path.
+
+Connect the same first/last images to the native LTX conditioning nodes. Director uses the Context Hub copies only for visual analysis and contract validation; it does not secretly wire the LTX sampler. For I2V and first+last-frame work, Director requires one continuous take, checks the generated opening against verified first-frame facts, and rejects cuts or shot/action overload that cannot fit the selected duration. The compiler asks every shot to open with one of LTX's six canonical types (`extreme wide shot`, `wide shot`, `medium shot`, `medium close-up`, `close-up`, or `extreme close-up`) before describing its camera path; a later destination scale does not replace that opening type. A connected conditioning frame supplies otherwise-unstated opening scale and viewpoint geometry instead of making Director guess and block, while frame-free T2V and every post-cut shot remain strict. Compatible simultaneous or sequential camera-motion phases may form one physically continuous path and evolve to a new endpoint scale without becoming a cut; unusually dense camera choreography is diagnostic advice, not a hard numeric gate. Generation Gate reports corrective sentences rather than requiring users to decode validation identifiers.
+
+All five creativity modes apply to LTX I2V and first+last-frame video. A still anchor fixes its visible pose, framing, and camera geometry only at that anchored instant; it does not prove a static future path. An explicit user or verified-media camera instruction—including a locked/static hold—always wins. Faithful preserves requested camera speed, direction, and compound phases exactly, and chooses the least-invasive suitable path only when motion is unspecified. Editorial, cinematic, concept-art, and wild may author increasingly expressive, tempo-appropriate compound camera choreography when the future path is unspecified, while retaining the exact anchors, one continuous take, and no cuts. `creative_strength` scales that motion ambition without imposing a numeric phase cap.
+
+The JSON Splitter's resolution controls are downstream sampler controls and do not invalidate the Director cache. Choose an explicit `resolution_aspect_ratio`, megapixel budget, and alignment multiple, then connect `resolution_width` and `resolution_height` to the native LTX generator. `Auto (target/source)` matches an attached LTX first frame to the nearest supported ratio and defaults frame-free LTX to `16:9`; it no longer inherits Ideogram's `1:1` default.
+
+Do not use `DiffusionGemma H3 Reference Context` for LTX. It declares H3 Ref2VA asset semantics and is intentionally rejected by the LTX-2.5 readiness gate. Use the ordinary Context Hub instead.
+
+If the Grounding Guard input is disconnected, the CoT Generator uses non-blocking `audit` mode. Connect a Settings node with `mode=off` when exact legacy generation behavior is required, or use `mode=strict` to prevent unverified visual claims from reaching the existing JSON Splitter and Generation Gate. The CoT Generator preserves its original first four outputs and appends `grounding_status` and `grounding_report_json`.
+
+See [Grounding Guard](docs/GROUNDING_GUARD.md) for the mode contract, evidence schema, trace privacy rules, proof commands, and benchmark workflow.
+
+### Director result cache and runtime telemetry
+
+`DiffusionGemma CoT Generator` has a `director_cache_mode` control. `reuse` (the default) lets ComfyUI keep an unchanged Director branch in its normal in-memory graph cache, so changing an LTX-only control does not rerun an independent MiniMax-H3 branch (and vice versa). It also builds a SHA-256 key from the model/checkpoint and processor identity, Director implementation and schemas, exact creative controls, Grounding Guard configuration, target profile, media metadata, and hashes of the ordered tensors actually sent to the processor. A verified ready packet is stored as small JSON/text in ComfyUI's private system-user cache. A disk hit is served before the full DiffusionGemma model is constructed or loaded and survives restarts, cache eviction, and equivalent Director nodes. The disk key does not include downstream H3 seed, steps, sampler, scheduler, LoRA, decode, preview, or save controls.
+
+`refresh` forces a new Director run and atomically replaces an eligible disk entry; it does not randomize generation. Identical inputs with a fixed Grounding Guard/Director seed are intentionally reproducible, so change that seed (or its after-generate policy) when you want a new prompt variant. `creativity_mode` chooses the kind of compatible prompt detail and, for LTX video, camera choreography; `creative_strength` chooses its qualitative intensity and camera-path ambition. Neither is a sampling-temperature or RNG control. `off` disables disk lookup and writes and recomputes every queue. Because ComfyUI's in-memory cache cannot distinguish a ready packet from a failed or salvaged one, an unchanged blocked result in `reuse` remains blocked until an input changes or `refresh` is selected for one retry; the Branch Generation Gate status states this recovery step. Detailed grounding traces always bypass both reuse layers so their requested trace side effect is never silently skipped. Blocked, refused, salvaged, template-fallback, unverified-audit, and otherwise non-ready packets are not stored on disk. Cache files contain plaintext prompt/debug outputs; the default location is private, and `DG_DIRECTOR_CACHE_DIR` can select another local directory.
+
+The JSON Splitter keeps its normal `ltx_prompt` and `negative_prompt` outputs fail-closed, but also exposes appended `candidate_ltx_prompt` and `candidate_negative_prompt` diagnostics. Those candidate sockets update even when validation blocks generation, which prevents a Preview Any node from appearing to show a stale prior prompt. They are inspection-only and must never be connected directly to a native generator; generation continues through the normal prompt outputs and a Generation Gate.
+
+Every returned `metadata_json` and `final_json.metadata` now contains `director_runtime` (`dg-director-runtime/1`). It separates cold model load, ModelOpt expert-bank bridge work, processor/media preparation, measured multimodal prefill when the installed model exposes the encoder boundary, model generation, grounding validation, unload, total time, generated tokens/characters, retry/call counts, cache time, and peak allocated VRAM. The `calls` list labels evidence, compiler, compiler-retry, and target-repair passes independently. Upstream Media Sampler video decoding is outside the CoT node and is explicitly excluded. These measurements are intended to guide later adaptive budgeting or grouped-NVFP4 work; the existing full H3 output budget is preserved.
+
+For MiniMax H3, use `DiffusionGemma MiniMax-H3 Target Profile` and wire its same `target_profile_config` to both the CoT Generator and JSON Splitter:
 
 ```text
-DiffusionGemma Target Profile.target_profile_config -> DiffusionGemma CoT Generator.target_profile_config
-DiffusionGemma Target Profile.target_profile_config -> DiffusionGemma JSON Splitter.target_profile_config
+DiffusionGemma MiniMax-H3 Target Profile.target_profile_config -> DiffusionGemma CoT Generator.target_profile_config
+DiffusionGemma MiniMax-H3 Target Profile.target_profile_config -> DiffusionGemma JSON Splitter.target_profile_config
 DiffusionGemma CoT Generator.final_json -> DiffusionGemma JSON Splitter.final_json
 DiffusionGemma JSON Splitter.minimax_h3_prompt -> MiniMax H3 text encoder prompt
 ```
@@ -105,7 +153,7 @@ The splitter appends `minimax_h3_prompt` after its existing outputs so saved LTX
 
 ## MiniMax H3 T2VA Prompt Profile
 
-With `minimax_h3_mode=t2va`, the MiniMax H3 profile turns a normal creative brief into H3's canonical text-to-video/audio representation. T2VA does not invent keyframe or full-reference labels when Director has not been given explicit reference roles. Its output preserves section breaks and uses exactly these three fields in order:
+With `generation_mode=t2va`, the MiniMax H3 target turns a normal creative brief into H3's canonical text-to-video/audio representation. T2VA does not invent keyframe or full-reference labels when Director has not been given explicit reference roles. Its output preserves section breaks and uses exactly these three fields in order:
 
 ```text
 integrated_multimodal_description: [Shot 1] ...
@@ -117,24 +165,62 @@ non_diegetic_music: ...
 
 The first shot has no timestamp. Later cuts use increasing instants such as `[Shot 2] At 00:03.500, the camera cuts to...`, all inside the selected duration. Hard cuts are the default; cross-dissolves, fades, and wipes are used only when the brief requests them. Synchronized visible action, speech, and scene sounds stay in `integrated_multimodal_description`; ambient sound and Foley belong in `overall_soundscape`; audience-only score belongs in `non_diegetic_music`, where instrumentation, tempo/rhythm, and dynamic development are described concretely instead of as an abstract mood.
 
+`shot_count` on the MiniMax-H3 Target Profile controls the number of generated shots for both T2VA and Ref2VA. `auto` honors an exact count written in the creative brief and otherwise lets Director choose the fewest useful shots. Select `1` through `12`, or select `custom` and type a value from `1` through `99` in `custom_shot_count`. The custom number is ignored unless the selector is set to `custom`. Any explicit value requires exactly that many consecutive `[Shot N]` sections and overrides conflicting count wording in the brief. A shot is a camera/cut segment, not necessarily a narrative beat, chapter, or scene change; multiple beats can occur inside one shot. Director validates the result and makes a bounded repair attempt; if the model still returns the wrong count, Generation Gate blocks it. Counts above 12 generally need more duration and Director output-token budget. This is a storyboard/compiler control, independent of the Grounding Guard's `evidence_token_budget`.
+
+### MiniMax H3 dialogue controls
+
+Dialogue is a separate MiniMax-H3 Target Profile contract rather than a side effect of `audio_mode=explicit_sound_design`. `dialogue_mode` has three settings:
+
+- `auto` is the backward-compatible default. It preserves speech explicitly requested in the creative brief but does not invent speech when the brief is silent.
+- `required` explicitly authorizes Director to write dialogue. Director plans the spoken timeline before decorative camera coverage, uses the existing shot plan rather than adding dialogue-only cuts, and the Generation Gate requires exactly `dialogue_line_count` complete dialogue blocks.
+- `off` prohibits dialogue, narration, voiceover, and singing while leaving any enabled ambience, Foley, and instrumental music available.
+
+`dialogue_line_count` accepts `1` through `12`, defaults to `2`, and is enforced only in `required` mode. One line means one complete native H3 block. `dialogue_guidance` is optional direction for speaker identity, language, voice, delivery, story purpose, or quoted wording. In `required` mode, blank guidance lets Director author concise lines; Director is instructed to preserve quoted wording. In `auto`, guidance applies only when the creative brief already requests speech. The hard gate is deliberately structural: it verifies dialogue presence, exact block count, placement, speaker cues, and native markup, but it does not claim to semantically prove compliance with arbitrary free-form guidance.
+
+The native H3 speaker ID belongs outside the dialogue block, while the language and spoken words belong inside it:
+
+```text
+The protagonist (S1) says: <d>[English] We made it this far.</d>
+```
+
+For Ref2VA, retain the reference label as well: `<Subject 1> (S1) says: <d>[English] We made it this far.</d>`. Dialogue stays inside `integrated_multimodal_description` for T2VA or `detailed_description` for Ref2VA; it is not repeated in `overall_soundscape` or `non_diegetic_music`. `required` is incompatible with `audio_mode=visual_only`, and that configuration is rejected before generation.
+
+A concise required-dialogue setup is:
+
+```text
+dialogue_mode = required
+dialogue_line_count = 2
+dialogue_guidance = English; on-screen protagonist S1; clear, determined delivery; exact lines: "We made it this far." and "Now let's finish it."
+```
+
+Dialogue still needs real playback time. Twelve shots in a 15-second video average only 1.25 seconds per shot, so keep required lines short and reserve one or more longer, locked or gently moving dialogue shots. For longer exchanges, reduce the shot count, reduce the dialogue count, or increase the duration instead of forcing speech across rapid cuts.
+
+Dialogue repair is isolated from storyboard repair. Director first normalizes only unambiguous native-tag transport variants without changing the spoken words. If a structurally valid prompt is simply missing required lines, it makes one small text-only dialogue-patch call and host-compiles the model-authored words into canonical `(Sx) ... <d>[Language] ...</d>` markup inside existing shots. It never asks that patch call to rewrite the six Ref2VA sections, shot markers, timestamps, camera prose, reference roles, or grounding provenance. An ambiguous tag or invalid patch remains blocked rather than falling back to another full-storyboard rewrite.
+
 `target_duration_seconds` remains user controlled and has no H3-specific upper clamp. MiniMax documents 4-15 seconds as the standard H3 generation range, so that range is useful quality guidance, but Director does not clamp longer requests. A value such as 20 seconds is retained in the prompt contract; the connected H3 workflow's frame count, sampler settings, VRAM, and generation time determine whether it can be rendered successfully. `0` uses source-media duration when available, then an explicit duration written in the creative brief, and otherwise a 5-second H3 planning default.
 
 H3 does not expose a separate negative-conditioning prompt through its local text encoder. When MiniMax H3 is selected, Director keeps `negative_prompt` empty and expresses necessary exclusions concisely inside `integrated_multimodal_description` for T2VA or `detailed_description` for Ref2VA instead of inventing an unsupported negative channel.
 
-See [`examples/09_minimax_h3_t2va_director.json`](examples/09_minimax_h3_t2va_director.json) for a native MiniMax-H3 T2VA workflow. It shares one user-editable duration between Director and H3, routes the dedicated H3 prompt plus computed resolution into the generator, previews both the generated prompt and any validation block reasons, unloads DiffusionGemma before sampling, and is preset to the proven 20-second, 25-step configuration.
+See [`examples/09_minimax_h3_t2va_director.json`](examples/09_minimax_h3_t2va_director.json) for a native MiniMax-H3 T2VA workflow. It shares one user-editable duration between Director and H3, routes the dedicated H3 prompt plus computed resolution into the generator, previews both the generated prompt and any validation block reasons, unloads DiffusionGemma before sampling, and is preset to the proven 20-second, 25-step configuration. Because its Context Hub has no image or video connected, the visual Grounding Guard correctly reports `not_applicable`; connect source media to turn it into a grounded visual-analysis case.
 
 ## MiniMax H3 Ref2VA Prompt Profile
 
-Set `target_profile=minimax_h3`, `minimax_h3_mode=ref2va`, and build the context with `DiffusionGemmaH3ReferenceContext`. Its manifest is the asset-role contract for the native reference sockets, for example:
+Set the MiniMax-H3 Target Profile to `generation_mode=ref2va` and build the context with `DiffusionGemmaH3ReferenceContext`. Its manifest is the asset-role contract for the native reference sockets, for example:
 
 ```text
-<Picture 1>: protagonist identity, face, hair, body, wardrobe, and distinguishing traits; preserve fully.
-<Picture 2>: environment, palette, lighting, and 2D animation style; do not transfer pictured subject identity.
+<Picture 1>: [dg:identity,appearance] protagonist identity, face, hair, body, wardrobe, and distinguishing traits; preserve fully.
+<Picture 2>: [dg:environment,lighting,color] environment, palette, lighting, and 2D animation style; do not transfer pictured subject identity.
 <Audio 1>: synchronized soundtrack timing and impact-texture reference for <Video 1>; do not copy speech.
-<Video 1>: running motion, camera path, hard-cut rhythm, and landing mechanics; do not transfer performer identity.
+<Video 1>: [dg:action,motion,camera,composition,temporal] running motion, camera path, hard-cut rhythm, and landing mechanics; do not transfer performer identity.
 ```
 
-Tags are one-based and numbered independently by type. Keep the manifest aligned with native H3: all pictures are presented first; a paired video soundtrack receives an Audio label immediately before its Video label; standalone audio follows the videos. Director supports the native local limits of nine pictures, three videos, three paired soundtracks, and three standalone audio inputs. It deliberately blocks an audio-only manifest because its Ref2VA compiler requires at least one visible reference source.
+`reference_manifest_preset` avoids retyping the common contracts. `custom` keeps using the editable manifest text. `1 image - all visual attributes` treats Picture 1 as the complete subject-and-scene reference. `2 images - subject + environment/style` assigns Picture 1 to subject identity and Picture 2 to environment/style. A selected preset overrides the text box at execution time, and the effective manifest appears in the context preview. Keep the image batch and native H3 reference sockets in the same order.
+
+`expected_subject_count` is a separate Ref2VA compiler control on `DiffusionGemmaH3ReferenceContext`. `0` means Auto; a positive value requires exactly that many consecutive semantic `<Subject N>` definitions. It does **not** count people, attached pictures, or native reference sockets. One `<Picture 1>` can supply several independently tracked Subjects, while several Pictures can contribute attributes to one Subject. With an explicit count, Director prioritizes independently acting or identity-bearing people, creatures, and hero objects, and folds ordinary props, wardrobe, environment, lighting, composition, style, actions, and effects into those selected Subjects and the shot timeline instead of creating extra labels. Set the count only when the creative brief makes that tracking contract coherent.
+
+Tags are one-based and numbered independently by type. Strict Grounding Guard mode requires a `[dg:...]` annotation on every connected Picture and Video role so role validation is host-owned and deterministic; audit mode may still infer category vocabulary from unannotated prose for compatibility diagnostics. The annotations are stripped before compilation and never enter the H3 prompt. Keep the manifest aligned with native H3: all pictures are presented first; a paired video soundtrack receives an Audio label immediately before its Video label; standalone audio follows the videos. Director supports the native local limits of nine pictures, three videos, three paired soundtracks, and three standalone audio inputs. It deliberately blocks an audio-only manifest because its Ref2VA compiler requires at least one visible reference source.
+
+In comparison workflows, a Branch Generation Gate status reports whether that branch's compiled model packet is ready. It is not a substitute for the separate Grounding Guard status/report. `audit` keeps evidence diagnostics visible without blocking a render; `strict` is the later compliance mode when an unverified branch must stop.
 
 Ref2VA output follows MiniMax's six-section Context-IR contract exactly:
 
@@ -163,6 +249,21 @@ non_diegetic_music:
 The compiler requires official summary task types and retention markers, exact declared asset tags, consecutive Subject labels, a medium/style opening before `[Shot 1]`, a detailed chronological timeline, camera direction, reference use at the relevant moments, audio-layer fidelity, and a resolved final state. Invalid, missing, duplicate, or undeclared references block the splitter output instead of reaching H3.
 
 See [`examples/10_minimax_h3_ref2va_director.json`](examples/10_minimax_h3_ref2va_director.json) for the native two-picture sample. It wires both original pictures to `MiniMaxH3ReferenceToVideo`, sends an ordered analysis batch to Director, uses a full 2048-token prompt budget, and retains the user-selected 20-second, 481-frame, 25-step configuration without running a render automatically.
+
+For two differently sized pictures, insert `DiffusionGemmaH3ReferencePairPrep` before the native reference sockets:
+
+```text
+Picture 1 ---------------------> reference_image_1
+Picture 2 ---------------------> reference_image_2
+JSON Splitter width/height ----> generation_width/generation_height
+
+reference_image_1 output ------> MiniMax H3 ref_image_0 / <Picture 1>
+reference_image_2 output ------> MiniMax H3 ref_image_1 / <Picture 2>
+```
+
+Keep `MiniMaxH3ReferenceToVideo.ref_image_size=match`. A `combined_reference_area_ratio` of `1.0` lets both references together use at most about one generated frame's pixel area; `0.5` is a more aggressive reference cap. `reference_1_share=0.60` favors an identity image in Picture 1 and automatically gives unused allocation to Picture 2. The node never crops, pads, stretches, upscales, or batches the references, so their manifest order and framing remain intact.
+
+Reference resizing is not a substitute for reducing the main H3 workload. Resolution, frame count, and sampling steps dominate long renders. Benchmark the plain INT8/ConvRot model with Sage Attention alone before adding acceleration patches. Spectrum's offline forecast path does not accelerate `euler_ancestral`; Sigma Shift changes the schedule rather than the number of model evaluations; and a Turbo LoRA used with a 20-step scheduler still runs 20 expensive steps and can disable the checkpoint's fast quantized linear path.
 
 Official references:
 
@@ -284,6 +385,14 @@ A good NVFP4 result reports:
 - CUDA is available.
 - `comfy_nvfp4_bridge_supported` is true.
 - The NVFP4 bridge smoke test passes.
+
+The default command is report-only. To make requested failures exit nonzero, add the opt-in required proofs:
+
+```powershell
+C:\ComfyUI\.venv\Scripts\python.exe custom_nodes\ComfyUI-DiffusionGemmaPromptBuilder\proof_gates.py --model-path C:\ComfyUI\models\LLM\diffusiongemma-26B-A4B-it-NVFP4 --require processor video nvfp4 telemetry gpu
+```
+
+The offline grounding benchmark scorer and its manifest contract are documented in [Grounding Guard](docs/GROUNDING_GUARD.md).
 
 ## Packaging Notes
 

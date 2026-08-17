@@ -4,11 +4,13 @@ Use this checklist from the standalone `ComfyUI-DiffusionGemmaPromptBuilder` rep
 
 ## Product Boundary
 
-- Keep the stable Director Assistant surface at seven exports:
-  - five-node core: Model Loader, Context Hub, Target Profile, CoT Generator, JSON Splitter
-  - two companions: H3 Reference Context and Generation Gate
+- Keep the exported surface at sixteen node ids:
+  - eleven stable Director nodes: Model Loader, Context Hub, H3 Reference Context, Grounding Guard Settings, CoT Generator, JSON Splitter, Generation Gate, Branch Generation Gate, and the LTX-2.5, MiniMax-H3, and Ideogram 4 target profiles
+  - one deprecated universal Target Profile retained for saved-workflow compatibility
+  - two optional reference-preparation helpers: Reference Prep and H3 Reference Pair Prep
+  - two experimental SplatStage planners
 - Keep the two SplatStage planners visibly experimental. Their mapping ids stay compatible, their display names end in `(Experimental)`, and their category is `prompt/diffusiongemma/experimental-motion-planning`.
-- Confirm `NODE_CLASS_MAPPINGS` and `NODE_DISPLAY_NAME_MAPPINGS` contain the same nine ids.
+- Confirm `NODE_CLASS_MAPPINGS` and `NODE_DISPLAY_NAME_MAPPINGS` contain the same sixteen ids.
 - Treat `ltx_reframe.py` and the reframe workflows as unexported prototypes. Do not describe them as installed nodes unless the package entry point and frontend are deliberately restored together.
 - Do not bundle model weights or generated tensor dumps. The NVFP4 bridge remains source code in `nodes.py`.
 
@@ -34,7 +36,7 @@ node --check web/js/model_loader.js
 node --test tests/*.mjs
 ```
 
-- The unit suite must validate the exact nine-node surface, the Director/experimental category split, both bundled SplatStage schemas, and retained reframe helpers.
+- The unit suite must validate the exact sixteen-node surface, the dedicated target-node boundaries, the Director/optional/experimental category split, both bundled SplatStage schemas, and retained reframe helpers.
 - The readiness/schema smoke must finish with `Prompt Builder readiness/schema smoke passed`.
 - The JavaScript suite must exercise the shipped `model_loader.js`. No test may import the retired `ltx_reframe_layout.js`.
 - Require all three CI jobs to pass on the release commit.
@@ -47,7 +49,7 @@ node --test tests/*.mjs
    python proof_gates.py --model-path C:\ComfyUI\models\LLM\diffusiongemma-26B-A4B-it-NVFP4
    ```
 
-2. Fresh-install the repository in a clean ComfyUI `0.30.1` custom-nodes folder and confirm all nine nodes appear: seven Director nodes at the stable category and two SplatStage planners only under the experimental motion-planning category.
+2. Fresh-install the repository in a clean ComfyUI `0.30.1` custom-nodes folder and confirm all sixteen nodes appear: eleven stable Director nodes, one legacy compatibility target, two optional reference-preparation nodes, and two SplatStage planners only under the experimental motion-planning category.
 3. Copy `examples/assets/character_motion_transfer` to `ComfyUI/input/character_motion_transfer` and load `examples/07_ltx23_character_motion_transfer.json`.
 4. Load the MiniMax H3 T2VA and Ref2VA examples and confirm the Generation Gate blocks invalid or empty prompt packets.
 5. Treat longer experimental SplatStage and reframe workflows as separate opt-in validation, not as evidence for the stable Director compatibility promise.
