@@ -455,6 +455,8 @@ The offline grounding benchmark scorer and its manifest contract are documented 
 
 `pyproject.toml` is included for GitHub and Comfy Registry publishing. The immutable Registry publisher id is lowercase `exportanything` (display name `exportAnything`); keep that id and casing unchanged. Increment `project.version` for every Registry release.
 
+The canonical description and scope boundary for a future agent-operated release are pinned in [Deferred DiffusionGemma Agent Skill Brief](docs/DEFERRED_AGENT_SKILL_BRIEF.md). It is deliberately not installed as an active skill until the node, workflow, and local ComfyUI operations contracts satisfy the listed hardening criteria.
+
 The current GitHub repository URL in metadata is:
 
 ```text
