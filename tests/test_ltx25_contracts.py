@@ -1312,13 +1312,57 @@ class Ltx25ContractTests(unittest.TestCase):
                 "resolution_megapixels",
                 "resolution_multiple",
                 "resolution_aspect_ratio",
+                "resolution_aspect_ratio_override",
             ],
         )
         choices, config = optional["resolution_aspect_ratio"]
         self.assertEqual(choices, self.nodes.RESOLUTION_SELECTOR_ASPECT_CHOICES)
         self.assertEqual(config["default"], self.nodes.RESOLUTION_SELECTOR_AUTO)
+        override_type, override_config = optional["resolution_aspect_ratio_override"]
+        self.assertEqual(override_type, "STRING")
+        self.assertTrue(override_config["forceInput"])
 
-    def test_ltx_mode_is_appended_to_config_and_node_positional_signatures(self) -> None:
+    def test_splitter_project_aspect_override_is_authoritative(self) -> None:
+        context = self.nodes.GemmaContext(
+            user_prompt="Create a portrait music video.",
+            source="none",
+            media_metadata={"source": "none"},
+        )
+        target = self.nodes.TargetProfileConfig(target_profile="minimax_h3")
+        result = self.nodes.DiffusionGemmaJSONSplitter().split(
+            self.prompt_packet(),
+            context,
+            target,
+            resolution_megapixels=0.4,
+            resolution_multiple=32,
+            resolution_aspect_ratio="16:9 (Widescreen)",
+            resolution_aspect_ratio_override="9:16",
+        )
+        metadata = json.loads(result[4])
+
+        self.assertEqual(result[3], "9:16")
+        self.assertEqual(metadata["resolution_aspect_ratio_requested"], "9:16")
+        self.assertEqual(
+            metadata["resolution_aspect_ratio_source"], "project_master_contract"
+        )
+        self.assertLess(result[10], result[11])
+
+    def test_splitter_rejects_invalid_project_aspect_override(self) -> None:
+        context = self.nodes.GemmaContext(
+            user_prompt="Create a music video.",
+            source="none",
+            media_metadata={"source": "none"},
+        )
+        target = self.nodes.TargetProfileConfig(target_profile="minimax_h3")
+        with self.assertRaisesRegex(ValueError, "supported canonical W:H ratios"):
+            self.nodes.DiffusionGemmaJSONSplitter().split(
+                self.prompt_packet(),
+                context,
+                target,
+                resolution_aspect_ratio_override="5:7",
+            )
+
+    def test_ltx_controls_are_appended_to_config_and_node_positional_signatures(self) -> None:
         legacy_values = (
             "minimax_h3",
             "explicit_sound_design",
@@ -1340,10 +1384,14 @@ class Ltx25ContractTests(unittest.TestCase):
         direct = self.nodes.TargetProfileConfig(*legacy_values)
         self.assertEqual(direct.minimax_h3_dialogue_guidance, "One short line.")
         self.assertEqual(direct.ltx_generation_mode, "auto")
+        self.assertEqual(direct.ltx_long_horizon_mode, "off")
+        self.assertEqual(direct.ltx_camera_capability, "stable")
 
         made = self.nodes._make_target_profile_config(*legacy_values)
         self.assertEqual(made.minimax_h3_dialogue_guidance, "One short line.")
         self.assertEqual(made.ltx_generation_mode, "auto")
+        self.assertEqual(made.ltx_long_horizon_mode, "off")
+        self.assertEqual(made.ltx_camera_capability, "stable")
 
         optional = self.nodes.DiffusionGemmaTargetProfile.INPUT_TYPES()["optional"]
         self.assertEqual(
@@ -1356,6 +1404,8 @@ class Ltx25ContractTests(unittest.TestCase):
                 "minimax_h3_dialogue_line_count",
                 "minimax_h3_dialogue_guidance",
                 "ltx_generation_mode",
+                "ltx_long_horizon_mode",
+                "ltx_camera_capability",
             ],
         )
         choices, config = optional["ltx_generation_mode"]
@@ -1364,6 +1414,15 @@ class Ltx25ContractTests(unittest.TestCase):
             ["Auto (recommended)", "Text to video", "Image to video", "First + last frame"],
         )
         self.assertEqual(config["default"], "Auto (recommended)")
+        long_choices, long_config = optional["ltx_long_horizon_mode"]
+        self.assertEqual(long_choices, ["Off", "Auto (>20 seconds)", "On"])
+        self.assertEqual(long_config["default"], "Off")
+        camera_choices, camera_config = optional["ltx_camera_capability"]
+        self.assertEqual(
+            camera_choices,
+            ["Stable / base model", "Advanced / controlled camera"],
+        )
+        self.assertEqual(camera_config["default"], "Stable / base model")
 
         required = (
             "ltx",
@@ -1379,7 +1438,8 @@ class Ltx25ContractTests(unittest.TestCase):
             "",
         )
         # Six legacy optional values end at dialogue guidance. The newly added
-        # LTX mode must retain its default instead of shifting an old widget.
+        # Appended LTX controls must retain their defaults instead of shifting
+        # old widgets.
         legacy_node_config, legacy_json = self.nodes.DiffusionGemmaTargetProfile().build(
             *required,
             "t2va",
@@ -1390,7 +1450,11 @@ class Ltx25ContractTests(unittest.TestCase):
             "",
         )
         self.assertEqual(legacy_node_config.ltx_generation_mode, "auto")
+        self.assertEqual(legacy_node_config.ltx_long_horizon_mode, "off")
+        self.assertEqual(legacy_node_config.ltx_camera_capability, "stable")
         self.assertEqual(json.loads(legacy_json)["ltx_generation_mode"], "auto")
+        self.assertEqual(json.loads(legacy_json)["ltx_long_horizon_mode"], "off")
+        self.assertEqual(json.loads(legacy_json)["ltx_camera_capability"], "stable")
 
         explicit_node_config, _json = self.nodes.DiffusionGemmaTargetProfile().build(
             *required,
@@ -1403,6 +1467,36 @@ class Ltx25ContractTests(unittest.TestCase):
             "First + last frame",
         )
         self.assertEqual(explicit_node_config.ltx_generation_mode, "first_last_frame")
+        self.assertEqual(explicit_node_config.ltx_long_horizon_mode, "off")
+
+        long_node_config, _json = self.nodes.DiffusionGemmaTargetProfile().build(
+            *required,
+            "t2va",
+            "auto",
+            12,
+            "off",
+            2,
+            "",
+            "Image to video",
+            "Auto (>20 seconds)",
+        )
+        self.assertEqual(long_node_config.ltx_generation_mode, "image_to_video")
+        self.assertEqual(long_node_config.ltx_long_horizon_mode, "auto")
+
+        advanced_node_config, advanced_json = self.nodes.DiffusionGemmaTargetProfile().build(
+            *required,
+            "t2va",
+            "auto",
+            12,
+            "off",
+            2,
+            "",
+            "Image to video",
+            "Off",
+            "Advanced / controlled camera",
+        )
+        self.assertEqual(advanced_node_config.ltx_camera_capability, "advanced")
+        self.assertEqual(json.loads(advanced_json)["ltx_camera_capability"], "advanced")
 
 
 if __name__ == "__main__":

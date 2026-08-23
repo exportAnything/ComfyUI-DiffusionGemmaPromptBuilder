@@ -1,7 +1,7 @@
 [project]
 name = "diffusiongemma-prompt-builder"
 version = "0.2.0"
-description = "Stable DiffusionGemma Director prompt authoring for LTX, Ideogram4, and MiniMax H3 in ComfyUI, plus experimental SplatStage planners."
+description = "DiffusionGemma Director prompt authoring, measured-audio controls, and synchronized LTX/MiniMax-H3 production planning for ComfyUI."
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [

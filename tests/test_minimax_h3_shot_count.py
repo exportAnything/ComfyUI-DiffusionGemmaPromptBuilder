@@ -89,6 +89,8 @@ class MiniMaxH3ShotCountTests(unittest.TestCase):
                 "minimax_h3_dialogue_line_count",
                 "minimax_h3_dialogue_guidance",
                 "ltx_generation_mode",
+                "ltx_long_horizon_mode",
+                "ltx_camera_capability",
             ],
         )
         choices, config = optional["minimax_h3_shot_count"]
@@ -288,6 +290,103 @@ class MiniMaxH3ShotCountTests(unittest.TestCase):
                 self.assertIn("Use exactly 5 consecutively numbered shots.", refinement)
                 self.assertIn("Shot-count selector: 5; effective required count: 5; source: target_profile", refinement)
                 self.assertNotIn("Use exactly 0 consecutively numbered shots", refinement)
+
+    def test_initial_and_refinement_contracts_allow_expressive_h3_camera_paths(self) -> None:
+        brief = "Create four measured shots of a performer moving to the music."
+        exact_fallback = "The camera remains locked-off in a stable view."
+        for mode, candidate in (
+            ("t2va", self.t2va_prompt()),
+            ("ref2va", self.ref2va_prompt()),
+        ):
+            with self.subTest(mode=mode, stage="initial"):
+                model_prompt = self.nodes._build_model_prompt(
+                    brief,
+                    self.nodes.DEFAULT_MASTER_PROMPT,
+                    "minimax_h3",
+                    {"source": "none"},
+                    target_duration_seconds=20.0,
+                    minimax_h3_mode=mode,
+                    minimax_h3_shot_count="4",
+                )
+                self.assertIn(exact_fallback, model_prompt)
+                self.assertIn("immediately after its [Shot N] marker", model_prompt)
+                self.assertIn("An incoming cut, shot size, angle, subject framing", model_prompt)
+                self.assertIn("never omit it to save words in a dense multi-shot timeline", model_prompt)
+                self.assertIn("MiniMax H3 is not governed by the LTX Stable / base-model Camera Capability", model_prompt)
+                self.assertIn("orbit or arc, roll or rotation, spin or swirl", model_prompt)
+                self.assertIn("sweeping or whip movement", model_prompt)
+                self.assertIn("pronounced or layered parallax", model_prompt)
+                self.assertIn("coherent compound/multi-axis path", model_prompt)
+                self.assertIn("proportional to creative strength", model_prompt)
+                self.assertNotIn("Never invent an orbit, arc, roll, rotation, spin, swirl", model_prompt)
+                self.assertNotIn('"ltx_camera_capability"', model_prompt)
+                self.assertNotIn('"ltx_complexity_limits"', model_prompt)
+                native_model_prompt = self.nodes._build_model_prompt(
+                    brief,
+                    self.nodes.DEFAULT_MASTER_PROMPT,
+                    "minimax_h3",
+                    {"source": "none"},
+                    target_duration_seconds=20.0,
+                    minimax_h3_mode=mode,
+                    minimax_h3_shot_count="4",
+                    native_h3_output=True,
+                )
+                self.assertNotIn('"ltx_camera_capability"', native_model_prompt)
+                self.assertNotIn('"ltx_complexity_limits"', native_model_prompt)
+                self.assertIn("coherent compound/multi-axis path", native_model_prompt)
+
+            with self.subTest(mode=mode, stage="refinement"):
+                refinement = self.nodes._build_minimax_h3_refinement_prompt(
+                    brief,
+                    candidate,
+                    20.0,
+                    "auto_scene_audio",
+                    ["minimax_h3_shot_camera_unspecified"],
+                    minimax_h3_mode=mode,
+                    minimax_h3_shot_count="4",
+                )
+                self.assertIn(exact_fallback, refinement)
+                self.assertIn("Repair every action-only or framing-only shot", refinement)
+                self.assertIn("Orbiting, swirling, sweeping or whip movement", refinement)
+                self.assertIn("pronounced parallax", refinement)
+                self.assertIn("coherent compound paths are valid H3 choices", refinement)
+                self.assertNotIn("do not rewrite a safe hold as a more ambitious move", refinement)
+
+    def test_h3_camera_contract_examples_are_validator_recognizable(self) -> None:
+        camera_sentences = (
+            "The camera remains locked-off in a stable view.",
+            "The camera slowly pushes in, then settles.",
+            "The camera slowly pulls back, then settles.",
+            "The camera slowly pans left, then settles.",
+            "The camera slowly tilts down, then settles.",
+            "The camera slowly tracks right, then settles.",
+            "The camera orbits clockwise around the dancer, accelerating into a close profile view.",
+            "The camera swirls upward around the performer and resolves in an overhead view.",
+            "The camera rolls thirty degrees counterclockwise while tracking the singer.",
+            "The camera whip-pans right to catch the drummer on the downbeat.",
+            "The viewpoint rotates around the pair before settling behind them.",
+            "A lateral truck past foreground lights creates pronounced layered parallax.",
+        )
+        for sentence in camera_sentences:
+            with self.subTest(sentence=sentence):
+                self.assertTrue(self.nodes._minimax_h3_shot_has_camera_spec(sentence))
+
+        non_h3_prompt = self.nodes._build_model_prompt(
+            "Create a quiet portrait.",
+            self.nodes.DEFAULT_MASTER_PROMPT,
+            "ltx",
+            {"source": "none"},
+        )
+        self.assertNotIn("The camera remains locked-off in a stable view.", non_h3_prompt)
+        self.assertIn('"ltx_camera_capability"', non_h3_prompt)
+
+    def test_director_tooltips_explain_h3_camera_creativity_is_not_ltx_gated(self) -> None:
+        required = self.nodes.DiffusionGemmaCoTGenerator.INPUT_TYPES()["required"]
+        mode_tooltip = required["creativity_mode"][1]["tooltip"]
+        strength_tooltip = required["creative_strength"][1]["tooltip"]
+        self.assertIn("MiniMax H3 and LTX", mode_tooltip)
+        self.assertIn("expressive, physically coherent per-shot choreography", mode_tooltip)
+        self.assertIn("without inheriting LTX's Camera Capability", strength_tooltip)
 
     def test_five_shot_fifteen_second_prompts_make_the_endpoint_exclusive(self) -> None:
         expected_chain = "0 < t2 < t3 < t4 < t5 < 00:15.000"

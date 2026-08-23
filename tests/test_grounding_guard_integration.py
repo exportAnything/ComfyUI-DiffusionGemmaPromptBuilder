@@ -381,6 +381,7 @@ class GroundingGuardIntegrationTests(unittest.TestCase):
         self.assertIn("did not pass validation", status)
         self.assertIn("json_parse_invalid", status)
         self.assertIn("minimax_h3_ref_missing_summary", status)
+        self.assertIn("produced no media output", status)
         self.assertIn("select refresh once", status)
 
         valid_prompt = "A validated prompt for an independent comparison branch."
@@ -2004,7 +2005,9 @@ class GroundingGuardIntegrationTests(unittest.TestCase):
         )
         compiler_packet = self.packet("")
         compiler_packet["ltx_prompt"] = ""
-        compiler_packet["minimax_h3_prompt"] = "invalid timeline"
+        compiler_packet["minimax_h3_prompt"] = (
+            "[Shot 1] invalid timeline. [Shot 2] missing a required timestamp."
+        )
         compiler_packet["metadata"]["target_profile"] = "minimax_h3"
         evidence_report_id = self.nodes._grounding_report_id(ledger, registry)
         stages: list[str] = []
@@ -2016,7 +2019,8 @@ class GroundingGuardIntegrationTests(unittest.TestCase):
             if options.stage == "compiler":
                 result = self.backend_result(compiler_packet)
                 result.decoded_text = (
-                    "integrated_multimodal_description: [Shot 1] invalid timeline\n\n"
+                    "integrated_multimodal_description: [Shot 1] invalid timeline. "
+                    "[Shot 2] missing a required timestamp.\n\n"
                     "overall_soundscape: N/A\n\n"
                     "non_diegetic_music: N/A\n\n"
                     f"GROUNDING_EVIDENCE_REPORT_ID: {evidence_report_id}\n"

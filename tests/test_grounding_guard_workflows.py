@@ -17,6 +17,98 @@ STRICT_WORKFLOWS = {
 }
 
 
+def _expanded_subgraph_string_input_fragment(
+    workflow: dict,
+    *,
+    subgraph_node_id: int,
+    outer_input_name: str,
+) -> dict:
+    """Materialize the API prompt fragment for one promoted string input."""
+
+    outer_nodes = {node["id"]: node for node in workflow["nodes"]}
+    outer_links = {link[0]: link for link in workflow["links"]}
+    outer_node = outer_nodes[subgraph_node_id]
+    outer_input_index, outer_input = next(
+        (index, item)
+        for index, item in enumerate(outer_node["inputs"])
+        if item["name"] == outer_input_name
+    )
+    source_link = outer_links[outer_input["link"]]
+    if source_link[3:5] != [subgraph_node_id, outer_input_index]:
+        raise AssertionError("Outer link target does not match the promoted input slot")
+    source_ref = [str(source_link[1]), source_link[2]]
+
+    subgraph = next(
+        item
+        for item in workflow["definitions"]["subgraphs"]
+        if item["id"] == outer_node["type"]
+    )
+    subgraph_nodes = {node["id"]: node for node in subgraph["nodes"]}
+    subgraph_links = {link["id"]: link for link in subgraph["links"]}
+    subgraph_input_index = next(
+        index
+        for index, item in enumerate(subgraph["inputs"])
+        if item["name"] == outer_input_name
+    )
+    if outer_input_index != subgraph_input_index:
+        raise AssertionError(
+            f"Promoted input index mismatch: outer={outer_input_index}, "
+            f"subgraph={subgraph_input_index}"
+        )
+    inbound_links = [
+        link
+        for link in subgraph_links.values()
+        if link["origin_id"] == -10 and link["origin_slot"] == subgraph_input_index
+    ]
+    if len(inbound_links) != 1:
+        raise AssertionError(
+            f"Expected one internal route for {outer_input_name!r}, got {inbound_links!r}"
+        )
+
+    inbound = inbound_links[0]
+    primitive = subgraph_nodes[inbound["target_id"]]
+    primitive_input = primitive["inputs"][inbound["target_slot"]]
+    if primitive["type"] != "PrimitiveStringMultiline" or primitive_input["name"] != "value":
+        raise AssertionError(
+            f"{outer_input_name!r} must enter a PrimitiveStringMultiline before encoding"
+        )
+    if primitive_input.get("link") != inbound["id"]:
+        raise AssertionError("Primitive input does not reference the promoted subgraph link")
+
+    encoder_route = None
+    for output_slot, output in enumerate(primitive["outputs"]):
+        for link_id in output.get("links") or []:
+            link = subgraph_links[link_id]
+            target = subgraph_nodes[link["target_id"]]
+            target_input = target["inputs"][link["target_slot"]]
+            if target["type"] == "CLIPTextEncode" and target_input["name"] == "text":
+                encoder_route = (output_slot, link, target, target_input)
+                break
+        if encoder_route is not None:
+            break
+    if encoder_route is None:
+        raise AssertionError(
+            f"{outer_input_name!r} is not routed from the primitive into CLIPTextEncode.text"
+        )
+
+    output_slot, encoder_link, encoder, encoder_input = encoder_route
+    if encoder_input.get("link") != encoder_link["id"]:
+        raise AssertionError("Encoder text input does not reference the primitive output link")
+
+    primitive_api_id = f"{subgraph_node_id}:{primitive['id']}"
+    encoder_api_id = f"{subgraph_node_id}:{encoder['id']}"
+    return {
+        primitive_api_id: {
+            "inputs": {"value": source_ref},
+            "class_type": "PrimitiveStringMultiline",
+        },
+        encoder_api_id: {
+            "inputs": {"text": [primitive_api_id, output_slot]},
+            "class_type": "CLIPTextEncode",
+        },
+    }
+
+
 class StrictGroundingWorkflowTests(unittest.TestCase):
     def _load(self, filename: str) -> dict:
         return json.loads((EXAMPLES / filename).read_text(encoding="utf-8"))
@@ -256,6 +348,83 @@ class StrictGroundingWorkflowTests(unittest.TestCase):
                 )
                 self.assertTrue(
                     all(links[link_id][3] != native_generator_id for link_id in candidate_link_ids)
+                )
+
+    def test_ltx_negative_prompt_survives_subgraph_api_expansion(self):
+        expected_fragment = {
+            "456:509": {
+                "inputs": {"value": ["187", 2]},
+                "class_type": "PrimitiveStringMultiline",
+            },
+            "456:427": {
+                "inputs": {"text": ["456:509", 0]},
+                "class_type": "CLIPTextEncode",
+            },
+        }
+        for filename in (
+            "13_ltx25_i2v_director.json",
+            "14_ltx25_i2v_vs_minimax_h3_ref2va_comparison.json",
+        ):
+            with self.subTest(filename=filename):
+                workflow = self._load(filename)
+                target_node = next(
+                    node
+                    for node in workflow["nodes"]
+                    if node["type"] == "DiffusionGemmaLTX25TargetProfile"
+                )
+                self.assertEqual(target_node["widgets_values"][-1], "Off")
+                self.assertEqual(len(target_node["widgets_values"]), 8)
+                outer_node = next(node for node in workflow["nodes"] if node["id"] == 456)
+                self.assertEqual(
+                    outer_node["widgets_values"],
+                    [
+                        "",
+                        5,
+                        992,
+                        544,
+                        347267244880135,
+                        24,
+                        "",
+                        "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+                        "ltx-2.5-video-vae-bf16.safetensors",
+                        "ltx-2.5-audio-vae-bf16.safetensors",
+                        "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+                        "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+                    ],
+                    "The promoted negative-prompt widget needs an empty saved value so "
+                    "the native model dropdown values do not shift left in ComfyUI.",
+                )
+                subgraph = next(
+                    item
+                    for item in workflow["definitions"]["subgraphs"]
+                    if item["id"] == outer_node["type"]
+                )
+                outer_index = next(
+                    index
+                    for index, item in enumerate(outer_node["inputs"])
+                    if item["name"] == "negative_prompt"
+                )
+                subgraph_index = next(
+                    index
+                    for index, item in enumerate(subgraph["inputs"])
+                    if item["name"] == "negative_prompt"
+                )
+                self.assertEqual((outer_index, subgraph_index), (8, 8))
+                internal_links = {link["id"]: link for link in subgraph["links"]}
+                for input_index, subgraph_input in enumerate(subgraph["inputs"]):
+                    for link_id in subgraph_input.get("linkIds") or []:
+                        internal_link = internal_links[link_id]
+                        self.assertEqual(
+                            (internal_link["origin_id"], internal_link["origin_slot"]),
+                            (-10, input_index),
+                        )
+                self.assertEqual(
+                    _expanded_subgraph_string_input_fragment(
+                        workflow,
+                        subgraph_node_id=456,
+                        outer_input_name="negative_prompt",
+                    ),
+                    expected_fragment,
                 )
 
     def test_dual_ltx_h3_comparison_keeps_model_specific_contexts_and_gates(self):

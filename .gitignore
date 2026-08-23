@@ -9,5 +9,6 @@ venv/
 output/
 temp/
 tmp/
+runtime_artifacts/
 .DS_Store
 Thumbs.db

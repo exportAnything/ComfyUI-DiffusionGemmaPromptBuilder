@@ -8,9 +8,12 @@ __pycache__/
 .github/
 docs/
 tests/
+benchmarks/
+tools/
 GITHUB_RELEASE_CHECKLIST.md
 temp/
 tmp/
+runtime_artifacts/
 
 # Keep GitHub demo media out of the Comfy Registry install archive.
 *.mp4

@@ -46,9 +46,16 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 "audio_guidance",
                 "negative_prompt_mode",
                 "negative_prompt_guidance",
+                "long_horizon_mode",
             ],
         )
-        self.assertNotIn("optional", ltx)
+        self.assertEqual(list(ltx["optional"]), ["camera_capability"])
+        camera_choices, camera_config = ltx["optional"]["camera_capability"]
+        self.assertEqual(
+            camera_choices,
+            ["Stable / base model", "Advanced / controlled camera"],
+        )
+        self.assertEqual(camera_config["default"], "Stable / base model")
 
         h3 = self.nodes.DiffusionGemmaMiniMaxH3TargetProfile.INPUT_TYPES()
         self.assertEqual(
@@ -67,7 +74,12 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 "negative_prompt_guidance",
             ],
         )
-        self.assertNotIn("optional", h3)
+        self.assertEqual(list(h3["optional"]), ["shot_count_override"])
+        override_type, override_config = h3["optional"]["shot_count_override"]
+        self.assertEqual(override_type, "INT")
+        self.assertEqual(override_config["default"], 0)
+        self.assertIn("native [Shot N]", override_config["tooltip"])
+        self.assertIn("never connect a Project Master generation-lane count", override_config["tooltip"])
 
         ideogram = self.nodes.DiffusionGemmaIdeogram4TargetProfile.INPUT_TYPES()
         self.assertEqual(
@@ -114,6 +126,7 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
         self.assertEqual(json.loads(payload_json), json.loads(legacy_json))
         self.assertEqual(config.target_profile, "ltx")
         self.assertEqual(config.ltx_generation_mode, "image_to_video")
+        self.assertEqual(config.ltx_camera_capability, "stable")
 
     def test_h3_node_preserves_audio_shot_dialogue_and_negative_controls(self) -> None:
         config, payload_json = self.nodes.DiffusionGemmaMiniMaxH3TargetProfile().build(
@@ -136,6 +149,23 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
         self.assertEqual(config.minimax_h3_dialogue_mode, "required")
         self.assertEqual(config.minimax_h3_dialogue_line_count, 3)
         self.assertEqual(payload["negative_prompt_guidance"], "no subtitles")
+
+        overridden, overridden_json = self.nodes.DiffusionGemmaMiniMaxH3TargetProfile().build(
+            generation_mode="ref2va",
+            target_duration_seconds=25.0,
+            audio_mode="auto_scene_audio",
+            audio_guidance="locked soundtrack",
+            shot_count="auto",
+            custom_shot_count=12,
+            dialogue_mode="off",
+            dialogue_line_count=2,
+            dialogue_guidance="",
+            negative_prompt_mode="auto",
+            negative_prompt_guidance="",
+            shot_count_override=2,
+        )
+        self.assertEqual(overridden.minimax_h3_shot_count, "2")
+        self.assertEqual(json.loads(overridden_json)["minimax_h3_shot_count"], "2")
 
         with self.assertRaisesRegex(ValueError, "conflicts with audio_mode=visual_only"):
             self.nodes.DiffusionGemmaMiniMaxH3TargetProfile().build(

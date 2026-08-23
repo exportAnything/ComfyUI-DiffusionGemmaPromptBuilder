@@ -151,6 +151,8 @@ class MiniMaxH3DialogueTests(unittest.TestCase):
                 "minimax_h3_dialogue_line_count",
                 "minimax_h3_dialogue_guidance",
                 "ltx_generation_mode",
+                "ltx_long_horizon_mode",
+                "ltx_camera_capability",
             ],
         )
         choices, mode_config = optional["minimax_h3_dialogue_mode"]
@@ -228,6 +230,16 @@ class MiniMaxH3DialogueTests(unittest.TestCase):
         )
         self.assertIn(guidance, refinement_prompt)
         self.assertRegex(refinement_prompt, r"(?is)exactly\s+2.+?<d>")
+
+    def test_dialogue_off_does_not_override_the_separate_music_vocal_contract(self) -> None:
+        instruction = self.nodes._minimax_h3_dialogue_instruction(
+            "off",
+            minimax_h3_mode="ref2va",
+        )
+        self.assertIn("Spoken dialogue is disabled", instruction)
+        self.assertIn("governed separately by the music-performance contract", instruction)
+        self.assertNotIn("or singing", instruction)
+        self.assertNotIn("no singing", instruction.casefold())
 
     def test_ref2va_required_dialogue_repeats_explicit_subject_speaker_binding(self) -> None:
         model_prompt = self.nodes._build_model_prompt(

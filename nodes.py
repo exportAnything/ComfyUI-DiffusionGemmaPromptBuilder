@@ -18,6 +18,7 @@ import time
 import unicodedata
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -58,11 +59,16 @@ try:
     )
     from .grounding_telemetry import build_diffusiongemma_telemetry
     from .ltx25_contract import (
+        LTX25_CAMERA_CAPABILITIES,
         LTX25_CONTRACT_SCHEMA,
         LTX25_GENERATION_MODES,
+        LTX25_LONG_HORIZON_MODES,
         ltx25_compiler_contract,
         ltx25_complexity_budget,
+        ltx25_long_horizon_plan,
         normalize_ltx25_generation_mode,
+        normalize_ltx25_camera_capability,
+        normalize_ltx25_long_horizon_mode,
         resolve_ltx25_generation_mode,
         validate_ltx25_prompt,
     )
@@ -96,11 +102,16 @@ except ImportError:  # Direct-file imports used by the repository smoke tests.
     )
     from grounding_telemetry import build_diffusiongemma_telemetry
     from ltx25_contract import (
+        LTX25_CAMERA_CAPABILITIES,
         LTX25_CONTRACT_SCHEMA,
         LTX25_GENERATION_MODES,
+        LTX25_LONG_HORIZON_MODES,
         ltx25_compiler_contract,
         ltx25_complexity_budget,
+        ltx25_long_horizon_plan,
         normalize_ltx25_generation_mode,
+        normalize_ltx25_camera_capability,
+        normalize_ltx25_long_horizon_mode,
         resolve_ltx25_generation_mode,
         validate_ltx25_prompt,
     )
@@ -118,7 +129,7 @@ GROUNDING_GUARD_TYPE = "DG_GROUNDING_GUARD_CONFIG"
 GROUNDING_TELEMETRY_SCHEMA_VERSION = "dg-denoising-telemetry/1"
 DIRECTOR_RUNTIME_SCHEMA_VERSION = "dg-director-runtime/1"
 DIRECTOR_CACHE_MODE_CHOICES = ["reuse", "refresh", "off"]
-DIRECTOR_EXECUTION_CONTRACT_REVISION = "branch-stable-native-reuse-v9"
+DIRECTOR_EXECUTION_CONTRACT_REVISION = "branch-stable-native-reuse-v16"
 
 DEFAULT_GGUF_MODEL_PATH = r"Z:\models\LLM\diffusiongemma-26B-A4B-it-GGUF\diffusiongemma-26B-A4B-it-Q4_K_M.gguf"
 DEFAULT_GGUF_CLI_PATH = r"C:\tools\llama.cpp-diffusiongemma\build-clang-cuda\bin\llama-diffusion-cli.exe"
@@ -166,7 +177,7 @@ REFERENCE_PREP_ASPECT_CHOICES = ["source", "1:1", "16:9", "9:16", "4:3", "3:4", 
 MEDIA_SYNTHESIS_MODE_CHOICES = ["video_recreation", "image_identity_video_control"]
 DEFAULT_MASTER_PROMPT = """You are a local ComfyUI prompt architect. Treat the user's text as a content brief: it only needs to say what the video or image should be about. Do not require the user to ask for prompt-writing boilerplate such as detailed subject, background, lighting, camera movement, pacing, composition, or style; infer useful generator-ready detail when it is missing, while preserving every explicit user constraint. Model-specific target rules below override this general expansion rule. Preserve an explicitly requested or evidenced static hold. A conditioned still frame fixes its camera geometry at that instant; it does not by itself prove that the camera remains locked afterward.
 
-Use the user's text, any backend-consumable pixels, and any supplied visual_description to produce final, practical prompts for generation models. If the active backend is metadata-only for image/video, do not pretend you saw pixels; use only the user's text, the visual_description, and factual media metadata. Preserve requested subjects, exact text, composition, motion, style, camera behavior, visual capture language, audio mode, audio guidance, and constraints. In image_identity_video_control workflows, treat a request to replace the video subject with the image subject as a strict identity-and-appearance transfer: face, hair, body type, wardrobe, accessories, styling, and distinguishing traits come from the reference image, while the video contributes pose, action, blocking, depth/canny/edge structure, camera choreography, timing, composition, and scene geometry. Do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling into the final prompt unless the user explicitly asks for those video-subject traits. For LTX source-video work, explicitly observe camera choreography before writing the final prompt: first-frame and ending framing, shot size, camera height/angle, camera support or stability, camera path, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, subject-camera relationship, focus behavior, depth/parallax, and visible lens/capture changes. Transcribe observed camera work precisely instead of reducing it to generic phrases like camera movement, zoom out, or pan left. Visual capture language includes exposure level, overexposed or blown highlights, underexposure, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, contrast, dynamic range, and camera angle. Do not describe invisible intent. Faithful mode must preserve explicitly requested fast or compound camera movement instead of slowing or simplifying it. Every prompt field must contain the finished prompt text or finished prompt JSON, never instructions about how to write a prompt. Return only valid JSON with ltx_prompt, ideogram_prompt, minimax_h3_prompt, negative_prompt, scene_segments, and metadata."""
+Use the user's text, any backend-consumable pixels, and any supplied visual_description to produce final, practical prompts for generation models. If the active backend is metadata-only for image/video, do not pretend you saw pixels; use only the user's text, the visual_description, and factual media metadata. Preserve requested subjects, exact text, composition, motion, style, camera behavior, visual capture language, audio mode, audio guidance, and constraints. In image_identity_video_control workflows, treat a request to replace the video subject with the image subject as a strict identity-and-appearance transfer: face, hair, body type, wardrobe, accessories, styling, and distinguishing traits come from the reference image, while the video contributes pose, action, blocking, depth/canny/edge structure, camera choreography, timing, composition, and scene geometry. Do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling into the final prompt unless the user explicitly asks for those video-subject traits. For LTX source-video work, explicitly observe camera choreography before writing the final prompt: first-frame and ending framing, shot size, camera height/angle, camera support or stability, camera path, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, subject-camera relationship, focus behavior, depth/parallax, and visible lens/capture changes. Transcribe observed camera work precisely instead of reducing it to generic phrases like camera movement, zoom out, or pan left. Visual capture language includes exposure level, overexposed or blown highlights, underexposure, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, contrast, dynamic range, and camera angle. Do not describe invisible intent. Faithful mode preserves explicitly requested camera energy. For LTX targets only, that preservation is bounded by the LTX Target Profile's Camera Capability: Stable / base model simplifies unsupported risky camera movement, while Advanced / controlled camera preserves the prior fast or compound choreography policy. Other targets do not inherit this LTX-only capability gate and must follow their own model-specific camera contract. Every prompt field must contain the finished prompt text or finished prompt JSON, never instructions about how to write a prompt. Return only valid JSON with ltx_prompt, ideogram_prompt, minimax_h3_prompt, negative_prompt, scene_segments, and metadata."""
 
 
 @dataclass
@@ -221,6 +232,8 @@ class TargetProfileConfig:
     minimax_h3_dialogue_line_count: int = 2
     minimax_h3_dialogue_guidance: str = ""
     ltx_generation_mode: str = "auto"
+    ltx_long_horizon_mode: str = "off"
+    ltx_camera_capability: str = "stable"
 
 
 @dataclass
@@ -1519,7 +1532,8 @@ def _minimax_h3_ref_definition_items(text: str) -> list[tuple[str, str]]:
     return [
         (f"<{kind.title()} {int(ordinal)}>", description.strip())
         for kind, ordinal, description in re.findall(
-            r"(?im)^\s*<\s*(Subject|Picture|Video|Audio)\s+(\d+)\s*>\s*(?::|=|[-–—]|\bis\b)\s*(\S.*)$",
+            r"(?im)^[ \t]*<[ \t]*(Subject|Picture|Video|Audio)[ \t]+(\d+)[ \t]*>"
+            r"[ \t]*(?::|=|[-–—]|\bis\b)[ \t]*(\S.*)$",
             text or "",
         )
     ]
@@ -1569,6 +1583,141 @@ def _minimax_h3_ref_summary_task_types(user_prompt: str, reference_manifest: str
     return list(dict.fromkeys(task_types or ["reference generation"]))
 
 
+def _repair_minimax_h3_ref_cut_timestamps(
+    detailed: str,
+    duration_seconds: float = 0.0,
+) -> str:
+    """Fill only unusable later-shot cut instants on a bounded local clock.
+
+    Valid authored cut instants are retained.  When authored instants conflict,
+    the maximum-size increasing subset is kept and only the unusable gaps are
+    interpolated.  Shot labels, shot bodies, and shot count are never changed.
+    """
+
+    duration_milliseconds = int(
+        round(max(0.0, _safe_float(duration_seconds, 0.0)) * 1000.0)
+    )
+    shot_pattern = re.compile(r"\[Shot (?P<shot>\d+)\]")
+    shots = list(shot_pattern.finditer(detailed or ""))
+    shot_numbers = [int(match.group("shot")) for match in shots]
+    shot_count = len(shots)
+    if (
+        duration_milliseconds <= shot_count
+        or shot_count <= 1
+        or shot_numbers != list(range(1, shot_count + 1))
+    ):
+        return detailed
+
+    authored_prefix_pattern = re.compile(
+        r"\s+At\s+(?P<minutes>\d{2,}):(?P<seconds>\d{2})\."
+        r"(?P<milliseconds>\d{3})(?P<comma>,?)",
+        flags=re.IGNORECASE,
+    )
+    validator_prefix_pattern = re.compile(
+        r"\s+At\s+(?P<minutes>\d{2,}):(?P<seconds>\d{2})\."
+        r"(?P<milliseconds>\d{3}),"
+    )
+    candidates: list[tuple[int, int]] = []
+    prefix_matches: dict[int, re.Match[str]] = {}
+    canonical_prefixes: dict[int, bool] = {}
+    for shot_index, marker in enumerate(shots[1:], start=2):
+        authored = authored_prefix_pattern.match(detailed, marker.end())
+        if authored is None:
+            continue
+        prefix_matches[shot_index] = authored
+        canonical_prefixes[shot_index] = bool(
+            validator_prefix_pattern.match(detailed, marker.end())
+        )
+        seconds = int(authored.group("seconds"))
+        if seconds >= 60:
+            continue
+        authored_milliseconds = (
+            int(authored.group("minutes")) * 60_000
+            + seconds * 1000
+            + int(authored.group("milliseconds"))
+        )
+        # An explicit authored cut at or beyond the clip boundary is a
+        # semantic scheduling error, not a missing/local-format defect.  Keep
+        # it intact so the strict validator reports the distinct
+        # ``minimax_h3_cut_timestamp_out_of_range`` reason and the established
+        # refinement path can re-plan it.
+        if authored_milliseconds >= duration_milliseconds:
+            return detailed
+        # Leave one millisecond for every missing cut and for the terminal
+        # video boundary.  H3 durations are much wider than this guard, but it
+        # keeps interpolation exact after integer rounding.
+        if (
+            authored_milliseconds < shot_index - 1
+            or duration_milliseconds - authored_milliseconds
+            < shot_count - shot_index + 1
+        ):
+            continue
+        candidates.append((shot_index, authored_milliseconds))
+
+    # Longest increasing feasible subsequence: retain as many authored cut
+    # instants as possible.  Equal-length ties prefer earlier shot anchors.
+    paths: list[list[tuple[int, int]]] = []
+    for shot_index, authored_milliseconds in candidates:
+        best_path: list[tuple[int, int]] = []
+        for previous_path in paths:
+            previous_shot, previous_milliseconds = previous_path[-1]
+            if (
+                previous_shot < shot_index
+                and authored_milliseconds - previous_milliseconds
+                >= shot_index - previous_shot
+                and len(previous_path) > len(best_path)
+            ):
+                best_path = previous_path
+        paths.append([*best_path, (shot_index, authored_milliseconds)])
+    selected_path: list[tuple[int, int]] = []
+    if paths:
+        maximum_length = max(len(path) for path in paths)
+        selected_path = min(
+            (path for path in paths if len(path) == maximum_length),
+            key=lambda path: tuple(shot for shot, _milliseconds in path),
+        )
+
+    anchors = [(1, 0), *selected_path, (shot_count + 1, duration_milliseconds)]
+    repaired_times: dict[int, int] = {
+        shot_index: authored_milliseconds
+        for shot_index, authored_milliseconds in selected_path
+    }
+    for (start_shot, start_milliseconds), (end_shot, end_milliseconds) in zip(
+        anchors,
+        anchors[1:],
+    ):
+        shot_span = end_shot - start_shot
+        time_span = end_milliseconds - start_milliseconds
+        for shot_index in range(start_shot + 1, end_shot):
+            offset = shot_index - start_shot
+            repaired_times[shot_index] = start_milliseconds + (
+                time_span * offset + shot_span // 2
+            ) // shot_span
+
+    replacements: list[tuple[int, int, str]] = []
+    selected_shots = {shot_index for shot_index, _milliseconds in selected_path}
+    for shot_index, marker in enumerate(shots[1:], start=2):
+        cut_milliseconds = repaired_times[shot_index]
+        minutes, remainder = divmod(cut_milliseconds, 60_000)
+        seconds, milliseconds = divmod(remainder, 1000)
+        replacement = f" At {minutes:02d}:{seconds:02d}.{milliseconds:03d},"
+        authored = prefix_matches.get(shot_index)
+        if (
+            shot_index in selected_shots
+            and canonical_prefixes.get(shot_index, False)
+        ):
+            continue
+        if authored is None:
+            replacements.append((marker.end(), marker.end(), replacement))
+        else:
+            replacements.append((authored.start(), authored.end(), replacement))
+
+    repaired = detailed
+    for start, end, replacement in sorted(replacements, reverse=True):
+        repaired = repaired[:start] + replacement + repaired[end:]
+    return repaired
+
+
 def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: float = 0.0) -> str:
     range_pattern = re.compile(
         r"\[Shot (?P<shot>\d+)\]\s*\(?\s*"
@@ -1613,6 +1762,7 @@ def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: fl
         range_mode = "minutes_seconds"
     elif duration > 0 and valid_range_mode("seconds_hundredths"):
         range_mode = "seconds_hundredths"
+    unsafe_explicit_range = bool(range_matches) and not range_mode
     if range_mode:
         def replace_range(match: re.Match[str]) -> str:
             shot = int(match.group("shot"))
@@ -1667,7 +1817,11 @@ def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: fl
             previous_end = end
         return bool(seconds_range_matches)
 
-    if valid_seconds_ranges():
+    seconds_ranges_valid = valid_seconds_ranges()
+    unsafe_explicit_range = unsafe_explicit_range or (
+        bool(seconds_range_matches) and not seconds_ranges_valid
+    )
+    if seconds_ranges_valid:
         def replace_seconds_range(match: re.Match[str]) -> str:
             shot = int(match.group("shot"))
             start = float(match.group("start"))
@@ -1696,6 +1850,8 @@ def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: fl
         detailed,
         flags=re.IGNORECASE,
     )
+    if not unsafe_explicit_range:
+        detailed = _repair_minimax_h3_ref_cut_timestamps(detailed, duration)
     detailed = re.sub(
         r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3})(?!,)(?=\s+\S)",
         r"\1,",
@@ -1756,6 +1912,305 @@ def _repair_minimax_h3_ref_subject_timeline_labels(sections: dict[str, str]) -> 
     for tag, source_tag in repairs:
         timeline = timeline.replace(source_tag, f"{tag} (derived from {source_tag})", 1)
     sections["detailed_description"] = f"{detailed[: shot1_match.start()]}{timeline}"
+
+
+def _repair_minimax_h3_ref_retention_rows(
+    sections: dict[str, str],
+    definition_items: list[tuple[str, str]] | None = None,
+    reference_manifest: str = "",
+) -> None:
+    """Canonicalize only an incomplete or invalid Ref2VA retention table."""
+
+    items = list(
+        definition_items
+        if definition_items is not None
+        else _minimax_h3_ref_definition_items(sections.get("subject_definitions", ""))
+    )
+    if not items:
+        return
+    retention = sections.get("retention_analysis", "")
+    manifest_definitions = dict(
+        _minimax_h3_reference_definitions(
+            _normalize_minimax_h3_reference_manifest(reference_manifest)
+        )
+    )
+
+    def allowed_markers(kind: str) -> set[str]:
+        return (
+            _MINIMAX_H3_REF_AUDIO_RETENTION
+            if kind == "Audio"
+            else _MINIMAX_H3_REF_VISUAL_RETENTION
+        )
+
+    def default_marker(
+        kind: str,
+        tag: str,
+        definition: str,
+        authored_marker: str = "",
+    ) -> str:
+        if kind == "Subject":
+            return "fully_preserved"
+        if kind != "Audio":
+            return "attribute_transfer"
+        if authored_marker == "fully_preserved":
+            return "fully_copy"
+        if authored_marker == "partially_preserved":
+            return "partially_copy"
+        declared_semantics = (
+            f"{definition} {manifest_definitions.get(tag, '')}"
+        )
+        if re.search(
+            r"\b(?:exact|locked|copy|copied|reuse|reused|retain|retained|preserve|preserved)\b",
+            declared_semantics,
+            flags=re.IGNORECASE,
+        ):
+            return "fully_copy"
+        return "reference"
+
+    all_rows_valid = True
+    for tag, _definition in items:
+        kind_match = re.fullmatch(r"<(Subject|Picture|Video|Audio) \d+>", tag)
+        if kind_match is None:
+            all_rows_valid = False
+            break
+        marker_pattern = "|".join(
+            re.escape(marker) for marker in sorted(allowed_markers(kind_match.group(1)))
+        )
+        if not re.search(
+            rf"(?m)^\s*{re.escape(tag)}(?:\s*\([^\n)]*\))?\s*:\s*"
+            rf"(?:{marker_pattern})\s+-\s*\S",
+            retention,
+        ):
+            all_rows_valid = False
+            break
+    if all_rows_valid:
+        return
+
+    retention_lines: list[str] = []
+    all_marker_pattern = (
+        r"fully_preserved|partially_preserved|attribute_transfer|weak_reference|"
+        r"fully_copy|partially_copy|reference"
+    )
+    for tag, definition in items:
+        tag_match = re.fullmatch(r"<(Subject|Picture|Video|Audio) (\d+)>", tag)
+        if tag_match is None:
+            continue
+        kind, ordinal = tag_match.groups()
+        existing_match = re.search(
+            rf"(?is)(?:<|\[)\s*{kind}\s+{ordinal}\s*(?:>|\])"
+            rf"(?:\s*(?:\([^\n)]*\)|\[[^\n\]]*\]))*\s*:\s*"
+            r"(.*?)(?=(?:<|\[)\s*(?:Subject|Picture|Video|Audio)\s+\d+\s*(?:>|\])|$)",
+            retention,
+        )
+        existing = (
+            existing_match.group(1).strip().strip("[]").strip()
+            if existing_match
+            else ""
+        )
+        marker_match = re.match(
+            rf"^({all_marker_pattern})\s*-\s*(.*)$",
+            existing,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if marker_match:
+            marker = marker_match.group(1).casefold()
+            retention_detail = marker_match.group(2).strip().strip("[]").strip()
+        else:
+            marker = default_marker(kind, tag, definition)
+            retention_detail = re.sub(
+                r"^[A-Za-z][A-Za-z_]{1,31}\s*-\s*",
+                "",
+                re.sub(r"^[^:]{0,48}:\s*", "", existing),
+            ).strip().strip("[]").strip()
+        if marker not in allowed_markers(kind):
+            marker = default_marker(kind, tag, definition, marker)
+        retention_lines.append(
+            f"{tag}: {marker} - {retention_detail or definition}"
+        )
+    if retention_lines:
+        sections["retention_analysis"] = "\n".join(retention_lines)
+
+
+def _repair_minimax_h3_ref_manifest_definitions(
+    sections: dict[str, str],
+    reference_manifest: str = "",
+) -> bool:
+    """Restore only host-declared reference assets omitted by the model.
+
+    The reference manifest is a validated workflow contract, so copying one of
+    its missing Picture/Video/Audio declarations is deterministic contract
+    completion rather than inferred creative content. Existing authored
+    definitions remain byte-stable, and unknown prompt tags still fail strict
+    validation.
+    """
+
+    subject_definitions = str(sections.get("subject_definitions", "") or "").strip()
+    declared_tags = set(_minimax_h3_reference_tags(subject_definitions))
+    missing_lines: list[str] = []
+    for tag, description in _minimax_h3_reference_definitions(reference_manifest):
+        if tag in declared_tags:
+            continue
+        clean_description = _strip_grounding_role_annotations(description).strip(" []")
+        if not clean_description:
+            continue
+        missing_lines.append(f"{tag}: {clean_description}")
+        declared_tags.add(tag)
+    if not missing_lines:
+        return False
+    sections["subject_definitions"] = "\n".join(
+        item for item in (subject_definitions, *missing_lines) if item
+    )
+    return True
+
+
+def _repair_minimax_h3_single_subject_timeline_label(
+    sections: dict[str, str],
+) -> None:
+    """Restore one unambiguous semantic Subject label without guessing roles."""
+
+    subject_items = [
+        (tag, description)
+        for tag, description in _minimax_h3_ref_definition_items(
+            sections.get("subject_definitions", "")
+        )
+        if tag.startswith("<Subject ")
+    ]
+    if len(subject_items) != 1:
+        return
+    subject_tag, description = subject_items[0]
+    detailed = sections.get("detailed_description", "")
+    shot1_match = re.search(r"\[Shot 1\]", detailed, flags=re.IGNORECASE)
+    if shot1_match is None:
+        return
+    timeline = detailed[shot1_match.start() :]
+    if subject_tag in timeline:
+        return
+
+    visual_sources = [
+        tag
+        for tag in _minimax_h3_reference_tags(description)
+        if tag.startswith(("<Picture ", "<Video "))
+    ]
+    if len(visual_sources) == 1 and visual_sources[0] in timeline:
+        timeline = timeline.replace(
+            visual_sources[0],
+            f"{subject_tag} (derived from {visual_sources[0]})",
+            1,
+        )
+    else:
+        relative_end = shot1_match.end() - shot1_match.start()
+        timeline = (
+            f"{timeline[:relative_end]} The shot establishes {subject_tag} as defined above;"
+            f"{timeline[relative_end:]}"
+        )
+    sections["detailed_description"] = f"{detailed[: shot1_match.start()]}{timeline}"
+
+
+def _repair_minimax_h3_ref_misplaced_detailed_description(
+    sections: dict[str, str],
+) -> bool:
+    """Recover a generated timeline placed after retention rows.
+
+    DiffusionGemma can omit only the ``detailed_description:`` heading while
+    still authoring the style opening and every [Shot N] block.  The generic
+    section parser then assigns that tail to ``retention_analysis``; rebuilding
+    the retention table used to discard the complete timeline.  Move only an
+    unambiguous post-table tail and otherwise leave the prompt fail-closed.
+    """
+
+    if str(sections.get("detailed_description", "") or "").strip():
+        return False
+    retention = str(sections.get("retention_analysis", "") or "")
+    shot1_match = re.search(r"\[Shot 1\]", retention, flags=re.IGNORECASE)
+    if shot1_match is None:
+        return False
+    marker_pattern = "|".join(
+        re.escape(marker)
+        for marker in sorted(
+            _MINIMAX_H3_REF_VISUAL_RETENTION | _MINIMAX_H3_REF_AUDIO_RETENTION,
+            key=len,
+            reverse=True,
+        )
+    )
+    row_pattern = re.compile(
+        rf"(?im)^[ \t]*<\s*(?:Subject|Picture|Video|Audio)\s+[1-9]\d*\s*>"
+        rf"(?:[ \t]*(?:\([^\n)]*\)|\[[^\n\]]*\]))?[ \t]*:[ \t]*"
+        rf"(?:{marker_pattern})[ \t]+-[ \t]+\S[^\r\n]*$"
+    )
+    rows = [match for match in row_pattern.finditer(retention) if match.end() <= shot1_match.start()]
+    if not rows:
+        return False
+    last_row_end = max(match.end() for match in rows)
+    detailed_tail = retention[last_row_end:].strip()
+    if not detailed_tail or re.search(r"\[Shot 1\]", detailed_tail, flags=re.IGNORECASE) is None:
+        return False
+    sections["retention_analysis"] = retention[:last_row_end].strip()
+    sections["detailed_description"] = detailed_tail
+    return True
+
+
+def _repair_minimax_h3_ref_single_picture_subject_definition(
+    sections: dict[str, str],
+) -> bool:
+    """Promote one authored Picture definition to one used semantic Subject.
+
+    This is intentionally narrow: there must be no parsed Subject definition,
+    exactly one Subject tag used by summary/timeline, and exactly one Picture
+    definition with a substantive, identity-bearing authored description.
+    Environment/style plates are never promoted into performers. Multi-subject
+    or otherwise ambiguous prompts remain blocked for model repair.
+    """
+
+    definition_items = _minimax_h3_ref_definition_items(
+        sections.get("subject_definitions", "")
+    )
+    if any(tag.startswith("<Subject ") for tag, _description in definition_items):
+        return False
+    used_text = "\n".join(
+        (
+            str(sections.get("summary", "") or ""),
+            str(sections.get("detailed_description", "") or ""),
+        )
+    )
+    used_subjects = {
+        f"<Subject {int(ordinal)}>"
+        for ordinal in re.findall(
+            r"<\s*Subject\s+([1-9]\d*)\s*>",
+            used_text,
+            flags=re.IGNORECASE,
+        )
+    }
+    picture_items = [
+        (tag, description)
+        for tag, description in definition_items
+        if tag.startswith("<Picture ")
+    ]
+    if len(used_subjects) != 1 or len(picture_items) != 1:
+        return False
+    picture_tag, picture_description = picture_items[0]
+    if len(re.findall(r"[A-Za-z0-9]{2,}", picture_description)) < 4:
+        return False
+    if not _has_unnegated_prompt_phrase(
+        picture_description,
+        r"\b(?:person|people|human|character|courier|protagonist|antagonist|creature|"
+        r"performer|actor|actress|dancer|singer|musician|man|woman|male|female|lady|gentleman|"
+        r"boy|girl|child|adult|humanoid|robot|android|animal|monster|hero|heroine)\b",
+    ):
+        return False
+    subject_tag = next(iter(used_subjects))
+    promoted_description = (
+        f"{picture_description.rstrip().rstrip('.')} Reference source: {picture_tag}."
+    )
+    repaired_items: list[tuple[str, str]] = [(subject_tag, promoted_description)]
+    repaired_items.extend(
+        (tag, description)
+        for tag, description in definition_items
+        if tag != picture_tag
+    )
+    sections["subject_definitions"] = "\n".join(
+        f"{tag}: {description}" for tag, description in repaired_items
+    )
+    return True
 
 
 def _repair_minimax_h3_ref2va_contract_delimiters(
@@ -1875,7 +2330,17 @@ def _repair_minimax_h3_ref2va_structure(
         expected_task_types = _minimax_h3_ref_summary_task_types(user_prompt, reference_manifest)
         if actual_task_types != expected_task_types:
             canonical_sections["summary"] = f"[{' + '.join(expected_task_types)}] {summary_body}".rstrip()
+        _repair_minimax_h3_ref_single_picture_subject_definition(canonical_sections)
+        _repair_minimax_h3_ref_manifest_definitions(
+            canonical_sections,
+            reference_manifest,
+        )
+        _repair_minimax_h3_ref_retention_rows(
+            canonical_sections,
+            reference_manifest=reference_manifest,
+        )
         _repair_minimax_h3_ref_subject_timeline_labels(canonical_sections)
+        _repair_minimax_h3_single_subject_timeline_label(canonical_sections)
         canonical_sections["detailed_description"] = _repair_minimax_h3_ref_detailed_timeline(
             canonical_sections["detailed_description"],
             timeline_duration,
@@ -2033,16 +2498,16 @@ def _repair_minimax_h3_ref2va_structure(
         elif _minimax_h3_ref_definition_items(prefix):
             sections["subject_definitions"] = f"{prefix}\n{sections['subject_definitions']}".strip()
 
+    _repair_minimax_h3_ref_misplaced_detailed_description(sections)
+    _repair_minimax_h3_ref_single_picture_subject_definition(sections)
+    _repair_minimax_h3_ref_manifest_definitions(sections, reference_manifest)
+
     definition_items: list[tuple[str, str]] = []
     for tag, description in _minimax_h3_ref_definition_items(sections["subject_definitions"]):
         if tag not in {item_tag for item_tag, _item_description in definition_items}:
             definition_items.append((tag, description.strip(" []")))
 
     definition_text = "\n".join(f"{tag}: {description}" for tag, description in definition_items)
-    for tag, description in _minimax_h3_reference_definitions(reference_manifest):
-        if tag not in _minimax_h3_reference_tags(definition_text):
-            definition_items.append((tag, description.strip(" []")))
-            definition_text = "\n".join(f"{item_tag}: {item_description}" for item_tag, item_description in definition_items)
     if definition_items:
         sections["subject_definitions"] = definition_text
 
@@ -2053,38 +2518,14 @@ def _repair_minimax_h3_ref2va_structure(
     task_prefix = " + ".join(_minimax_h3_ref_summary_task_types(user_prompt, reference_manifest))
     sections["summary"] = f"[{task_prefix}] {summary}".rstrip()
 
-    retention = sections["retention_analysis"]
-    retention_lines: list[str] = []
-    for tag, definition in definition_items:
-        tag_match = re.fullmatch(r"<(Subject|Picture|Video|Audio) (\d+)>", tag)
-        if not tag_match:
-            continue
-        kind, ordinal = tag_match.groups()
-        existing_match = re.search(
-            rf"(?is)(?:<|\[)\s*{kind}\s+{ordinal}\s*(?:>|\])(?:\s*(?:\([^\n)]*\)|\[[^\n\]]*\]))*\s*:\s*"
-            r"(.*?)(?=(?:<|\[)\s*(?:Subject|Picture|Video|Audio)\s+\d+\s*(?:>|\])|$)",
-            retention,
-        )
-        existing = existing_match.group(1).strip().strip("[]").strip() if existing_match else ""
-        marker_match = re.match(
-            r"^(fully_preserved|partially_preserved|attribute_transfer|weak_reference|fully_copy|partially_copy|reference)\s*-\s*(.*)$",
-            existing,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if marker_match:
-            marker = marker_match.group(1).casefold()
-            retention_detail = marker_match.group(2).strip().strip("[]").strip()
-        else:
-            marker = "fully_preserved" if kind == "Subject" else ("reference" if kind == "Audio" else "attribute_transfer")
-            retention_detail = re.sub(r"^[^:]{0,48}:\s*", "", existing).strip().strip("[]").strip() or definition
-        allowed_markers = _MINIMAX_H3_REF_AUDIO_RETENTION if kind == "Audio" else _MINIMAX_H3_REF_VISUAL_RETENTION
-        if marker not in allowed_markers:
-            marker = "reference" if kind == "Audio" else ("fully_preserved" if kind == "Subject" else "attribute_transfer")
-        retention_lines.append(f"{tag}: {marker} - {retention_detail}")
-    if retention_lines:
-        sections["retention_analysis"] = "\n".join(retention_lines)
+    _repair_minimax_h3_ref_retention_rows(
+        sections,
+        definition_items=definition_items,
+        reference_manifest=reference_manifest,
+    )
 
     _repair_minimax_h3_ref_subject_timeline_labels(sections)
+    _repair_minimax_h3_single_subject_timeline_label(sections)
     sections["detailed_description"] = _repair_minimax_h3_ref_detailed_timeline(
         sections["detailed_description"],
         timeline_duration,
@@ -3614,8 +4055,9 @@ def _minimax_h3_dialogue_instruction(
         )
     if mode == "off":
         return (
-            "Dialogue is disabled by the Target Profile. Do not include <d> tags, intelligible speech, conversation, narration, voiceover, or singing; "
-            "non-verbal ambience, Foley, and music still follow the selected audio mode."
+            "Spoken dialogue is disabled by the Target Profile. Do not include <d> tags, intelligible spoken conversation, narration, or voiceover. "
+            "Singing and visible vocal performance are governed separately by the music-performance contract; do not infer, schedule, force, or suppress them from dialogue_mode. "
+            "Non-verbal ambience, Foley, and music still follow the selected audio mode."
         )
     guidance_instruction = (
         f" If the brief requests speech, apply this dialogue direction: {guidance}."
@@ -4675,11 +5117,66 @@ def _minimax_h3_shot_has_camera_spec(shot_body: str) -> bool:
             r"two[- ]shot|over[- ]the[- ]shoulder|pov|point[- ]of[- ]view|bird'?s[- ]eye|overhead|high[- ]angle|low[- ]angle|dutch[- ]angle|"
             r"profile(?:\s+view)?|locked[- ]off|static(?:\s+hold)?|same\s+framing\s+holds|tracking|tracks?|push(?:es)?\s+in|pull(?:s)?\s+back|"
             r"zooms?|pans?|tilts?|trucks?|doll(?:y|ies)|pedestal|arcs?|orbits?|cranes?|handheld|steadicam|gimbal|"
-            r"camera\s+(?:holds?|shakes?|follows?|moves?|rises?|descends?))\b",
+            r"whip[- ]?pans?|pronounced(?:\s+or\s+layered)?\s+parallax|layered\s+parallax|camera-induced\s+parallax|"
+            r"camera\s+(?:holds?|shakes?|follows?|moves?|rises?|descends?|rolls?|rotates?|spins?|swirls?|sweeps?|circles?|whips?|travels?)|"
+            r"viewpoint\s+(?:rolls?|rotates?|spins?|swirls?|sweeps?|circles?)|"
+            r"(?:rolling|rotating|spinning|swirling|sweeping|circling)\s+camera)\b",
             shot_body,
             flags=re.IGNORECASE,
         )
     )
+
+
+_MINIMAX_H3_SAFE_CAMERA_HOLD = "The camera remains locked-off in a stable view."
+
+
+def _repair_minimax_h3_unspecified_shot_cameras(
+    prompt_text: Any,
+    minimax_h3_mode: Any = "t2va",
+) -> tuple[str, list[int]]:
+    """Add a deterministic static camera clause to otherwise unspecified shots.
+
+    Camera motion is creative content, so the host must not invent a pan, orbit,
+    zoom, or other path merely to satisfy the H3 contract. A locked-off hold is
+    the conservative fallback: it makes the camera behavior explicit while
+    leaving every model-authored byte and every already-specified shot intact.
+    Malformed prompts remain unchanged for the normal fail-closed validators.
+    """
+
+    prompt = str(prompt_text or "")
+    bounds = _minimax_h3_timeline_bounds(prompt, minimax_h3_mode)
+    if bounds is None:
+        return prompt, []
+
+    timeline_start, timeline_end = bounds
+    timeline = prompt[timeline_start:timeline_end]
+    shots = list(
+        re.finditer(r"\[Shot ([1-9]\d*)\]", timeline, flags=re.IGNORECASE)
+    )
+    if not shots:
+        return prompt, []
+
+    insertions: list[tuple[int, str]] = []
+    repaired_shots: list[int] = []
+    for index, shot in enumerate(shots):
+        body_start = shot.end()
+        body_end = shots[index + 1].start() if index + 1 < len(shots) else len(timeline)
+        body = timeline[body_start:body_end]
+        # A camera-only sentence must never turn a structurally empty shot into
+        # apparently valid visual content. Leave empty bodies untouched so the
+        # existing fail-closed visual-timeline validator can reject them.
+        if not body.strip():
+            continue
+        if _minimax_h3_shot_has_camera_spec(body):
+            continue
+        insertion_position = timeline_start + body_start + len(body.rstrip())
+        insertions.append((insertion_position, f" {_MINIMAX_H3_SAFE_CAMERA_HOLD}"))
+        repaired_shots.append(int(shot.group(1)))
+
+    repaired = prompt
+    for position, insertion in reversed(insertions):
+        repaired = repaired[:position] + insertion + repaired[position:]
+    return repaired, repaired_shots
 
 
 _MINIMAX_H3_REF_TASK_TYPES = {
@@ -4702,6 +5199,35 @@ _MINIMAX_H3_REF_AUDIO_RETENTION = {
     "reference",
     "weak_reference",
 }
+
+
+def _minimax_h3_ref_detail_word_budget(
+    duration_seconds: float,
+    shot_count: int,
+) -> tuple[int, int, int]:
+    """Return a duration/shot-aware (minimum, target low, target high) budget.
+
+    A fixed 120-word floor made a fully specified five-second, one-shot Ref2VA
+    prompt fail even after two model repairs. That amount of prose is useful
+    for a dense or long timeline, but it encourages action cramming in a short
+    continuous shot. Keep the established 120-word safety floor for dense or
+    long work while allowing concise short shots that still pass the existing
+    subject, style, camera, timing, and final-state checks.
+    """
+
+    duration = max(0.0, _safe_float(duration_seconds, 0.0))
+    shots = max(1, int(_safe_float(shot_count, 1.0)))
+    minimum = min(
+        120,
+        max(
+            60,
+            int(math.ceil(duration * 6.0)),
+            shots * 24,
+        ),
+    )
+    target_low = min(500, max(minimum, shots * 20 + 20))
+    target_high = min(500, max(target_low + 40, shots * 35 + 30))
+    return minimum, target_low, target_high
 
 
 def _minimax_h3_ref2va_validation_reasons(
@@ -4842,7 +5368,22 @@ def _minimax_h3_ref2va_validation_reasons(
     style_opening = detailed[: shot1_match.start()].strip() if shot1_match else ""
     if not shot1_match or len(re.findall(r"[A-Za-z0-9]{2,}", style_opening)) < 5:
         reasons.append("minimax_h3_ref_style_opening_missing")
-    if task_types and "video editing" not in task_types and len(re.findall(r"\b[\w'’-]+\b", detailed)) < 120:
+    requested_shot_count = _minimax_h3_effective_shot_count(
+        user_prompt,
+        minimax_h3_shot_count,
+    )
+    parsed_shot_count = len(re.findall(r"\[Shot \d+\]", detailed))
+    minimum_detail_words, _target_low, _target_high = (
+        _minimax_h3_ref_detail_word_budget(
+            duration_seconds,
+            requested_shot_count or parsed_shot_count or 1,
+        )
+    )
+    if (
+        task_types
+        and "video editing" not in task_types
+        and len(re.findall(r"\b[\w'’-]+\b", detailed)) < minimum_detail_words
+    ):
         reasons.append("minimax_h3_ref_detailed_description_short")
 
     if shot1_match:
@@ -5745,11 +6286,51 @@ def _ltx25_contract_diagnostics(
         mode_report,
         media_metadata,
         planning_duration,
+        target_dict["ltx_long_horizon_mode"],
+        target_dict["ltx_camera_capability"],
     )
     validation["requested_mode"] = mode_report["configured_mode"]
     validation["effective_mode"] = mode_report["resolved_mode"]
     validation["mode_inference"] = mode_report["resolution_source"]
     validation["planning_duration_seconds"] = round(planning_duration, 3)
+    long_horizon = validation.get("complexity", {}).get("long_horizon", {})
+    if isinstance(long_horizon, dict):
+        audio_required = bool(
+            long_horizon.get("active")
+            and target_dict["audio_mode"] != "visual_only"
+        )
+        audio_present = _contains_audio_terms(prompt)
+        audio_continuity_present = bool(
+            audio_present
+            and re.search(
+                r"\b(?:continues?|continuous(?:ly)?|throughout|through most|steady|seamless(?:ly)?|"
+                r"persists?|carries? through|remains?)\b",
+                prompt or "",
+                flags=re.IGNORECASE,
+            )
+        )
+        long_horizon["audio"] = {
+            "required": audio_required,
+            "audio_cue_present": audio_present,
+            "continuity_cue_present": audio_continuity_present,
+        }
+        if audio_required and not audio_continuity_present:
+            warning = "ltx_long_horizon_continuous_audio_cue_missing"
+            long_horizon.setdefault("warnings", [])
+            if warning not in long_horizon["warnings"]:
+                long_horizon["warnings"].append(warning)
+            validation.setdefault("warnings", [])
+            if warning not in validation["warnings"]:
+                validation["warnings"].append(warning)
+        validation["ltx_long_horizon_mode_requested"] = long_horizon.get(
+            "requested_mode",
+            target_dict["ltx_long_horizon_mode"],
+        )
+        validation["ltx_long_horizon_active"] = bool(long_horizon.get("active"))
+        validation["ltx_long_horizon_activation_reason"] = long_horizon.get(
+            "activation_reason",
+            "disabled",
+        )
     return validation
 
 
@@ -5903,7 +6484,9 @@ def _target_context(
     negative_prompt_mode: str = "auto",
     negative_prompt_guidance: str = "",
     ltx_generation_mode: str = "auto",
+    ltx_long_horizon_mode: str = "off",
     user_prompt: str = "",
+    ltx_camera_capability: str = "advanced",
 ) -> dict[str, Any]:
     effective_duration = round(_effective_duration_seconds(media_metadata, target_duration_seconds), 3)
     ltx_mode_report = _ltx25_mode_report(ltx_generation_mode, media_metadata)
@@ -5911,6 +6494,10 @@ def _target_context(
         media_metadata,
         target_duration_seconds,
         user_prompt,
+    )
+    ltx_long_horizon = ltx25_long_horizon_plan(
+        ltx_long_horizon_mode,
+        ltx_planning_duration,
     )
     return {
         "target_duration_seconds": effective_duration,
@@ -5921,9 +6508,18 @@ def _target_context(
         "ltx_generation_mode_effective": ltx_mode_report["resolved_mode"],
         "ltx_generation_mode_inference": ltx_mode_report["resolution_source"],
         "ltx_planning_duration_seconds": round(ltx_planning_duration, 3),
+        "ltx_long_horizon_mode": ltx_long_horizon["requested_mode"],
+        "ltx_long_horizon_active": bool(ltx_long_horizon["active"]),
+        "ltx_long_horizon_activation_reason": ltx_long_horizon["activation_reason"],
+        "ltx_long_horizon_experimental": bool(ltx_long_horizon["experimental"]),
+        "ltx_long_horizon_plan": ltx_long_horizon,
+        "ltx_camera_capability": normalize_ltx25_camera_capability(
+            ltx_camera_capability
+        ),
         "ltx_complexity_limits": ltx25_complexity_budget(
             ltx_mode_report["resolved_mode"],
             ltx_planning_duration,
+            ltx_long_horizon["requested_mode"],
         ),
         "ideogram_aspect_ratio": ideogram_aspect_ratio,
         "ideogram_render_style": _clean_control_text(ideogram_render_style, 240),
@@ -6022,6 +6618,7 @@ def _ltx_creativity_instruction(
     creativity_mode: str,
     creative_strength: float,
     generation_mode: str,
+    camera_capability: str = "advanced",
 ) -> str:
     """Return LTX-specific creativity policy instead of image-prompt residue.
 
@@ -6036,6 +6633,46 @@ def _ltx_creativity_instruction(
     band = _creative_strength_band(strength)
     resolved_mode = normalize_ltx25_generation_mode(generation_mode)
     conditioned = resolved_mode in {"image_to_video", "first_last_frame"}
+    if normalize_ltx25_camera_capability(camera_capability) == "stable":
+        if mode == "faithful" or band == "faithful":
+            treatment = (
+                "Faithful LTX direction: preserve the requested subject, action, sound, style, and supplied-media facts tightly without optional story beats or camera ambition."
+            )
+        elif mode == "editorial":
+            treatment = (
+                f"Editorial LTX direction at {band} intensity (strength {strength}): improve clarity through controlled blocking, readable action timing, material response, restrained atmosphere, clean causal sound, and polished composition."
+            )
+        elif mode == "cinematic":
+            treatment = (
+                f"Cinematic LTX direction at {band} intensity (strength {strength}): emphasize filmic performance, motivated lighting, lens and focus character, atmosphere, synchronized sound, and a legible terminal composition."
+            )
+        elif mode == "concept_art":
+            treatment = (
+                f"Concept-art LTX direction at {band} intensity (strength {strength}): emphasize distinctive materials, color, silhouette, environmental response, imaginative motion by existing visible elements, and coherent depth."
+            )
+        else:
+            treatment = (
+                f"Wild LTX direction at {band} intensity (strength {strength}): push bold art direction, performance, choreography, environmental motion, lighting response, and sound among the requested or already visible elements while keeping spatial geometry coherent."
+            )
+        camera_policy = (
+            "Camera capability is Stable / base model and overrides creativity intensity. Prefer a locked, static, or stabilized camera. "
+            "If camera movement materially improves legibility, use only one restrained single-axis move: a short gentle push or pull, a small pan or tilt, or a short lateral track, then settle into stable framing. "
+            "Do not author an orbit, circular arc, circle-around, roll, rotation, spin, camera swirl, sweeping or whip movement, dolly zoom, camera shake, handheld pursuit, compound or multi-axis path, direction reversal, pronounced/layered/dizzying parallax, or sustained camera travel. "
+            "A user request that genuinely requires one of those moves must use Advanced / controlled camera; do not silently turn Stable mode into an advanced path."
+        )
+        if conditioned:
+            anchor_policy = (
+                "Frame anchors, explicit style guidance, user facts, exact speech, and continuity take precedence over creativity. "
+                "Preserve anchored identity, subject count, pose or endpoint state, framing, composition, camera geometry, location, and time of day. "
+                "When future camera behavior is unspecified, hold the supplied viewpoint; fill time with subject, prop, lighting, atmospheric, environmental, and sound evolution rather than camera travel. "
+                "Do not add or replace a subject or actor, cut, location, or other anchored visual fact."
+            )
+        else:
+            anchor_policy = (
+                "The user brief, explicit style guidance, exact speech, duration, shot budget, and continuity contract take precedence over creativity. "
+                "Keep every addition visible or audible within the available time."
+            )
+        return f"{treatment} {camera_policy} {anchor_policy}"
 
     if mode == "faithful" or band == "faithful":
         treatment = (
@@ -6118,6 +6755,8 @@ def _target_structure_anchor(
     ideogram_json_output: bool,
     minimax_h3_mode: str = "t2va",
     ltx_generation_mode: str = "text_to_video",
+    ltx_long_horizon_active: bool = False,
+    ltx_camera_capability: str = "advanced",
 ) -> str:
     profile = _normalize_target_profile(target_profile)
     if profile == "minimax_h3":
@@ -6145,7 +6784,53 @@ def _target_structure_anchor(
             "Keep text placement and typography concrete."
         )
     ltx_mode = normalize_ltx25_generation_mode(ltx_generation_mode)
+    stable_camera = normalize_ltx25_camera_capability(
+        ltx_camera_capability
+    ) == "stable"
+    if ltx_long_horizon_active and ltx_mode == "image_to_video":
+        if stable_camera:
+            return (
+                "Experimental long-horizon LTX-2.5 I2V prompt: minimal critical anchor set from the supplied first frame -> "
+                "establish a locked/stabilized camera state -> sustain one dominant subject-and-environment motion through most of the same take -> "
+                "settle/hold on a concrete terminal composition -> continuous synchronized audio when enabled. These are four pacing "
+                "phases inside one shot, not chapters or cuts. Fill time without sustained camera travel; emit only one compact chronological paragraph."
+            )
+        return (
+            "Experimental long-horizon LTX-2.5 I2V prompt: minimal critical anchor set from the supplied first frame -> "
+            "establish -> commit to one dominant physically continuous path -> sustain/reveal through most of the same take -> "
+            "settle/hold on a concrete terminal composition -> continuous synchronized audio when enabled. These are four pacing "
+            "phases inside one shot, not chapters or cuts. Silently conserve every anchor not explicitly requested to transform; "
+            "emit only one compact chronological paragraph."
+        )
+    if ltx_long_horizon_active and ltx_mode == "first_last_frame":
+        if stable_camera:
+            return (
+                "Experimental long-horizon LTX-2.5 FLF prompt: minimal critical endpoint correspondences -> establish -> "
+                "sustain one causal subject-and-environment bridge with a locked or single-axis stabilized camera -> settle/hold on the exact supplied last frame -> continuous synchronized audio when enabled. "
+                "These are four pacing phases inside one shot, not chapters or cuts. Emit one compact chronological paragraph."
+            )
+        return (
+            "Experimental long-horizon LTX-2.5 FLF prompt: minimal critical endpoint correspondences -> establish -> commit -> "
+            "sustain one causal bridge -> settle/hold on the exact supplied last frame -> continuous synchronized audio when enabled. "
+            "These are four pacing phases inside one shot, not chapters or cuts. Emit one compact chronological paragraph."
+        )
+    if ltx_long_horizon_active:
+        if stable_camera:
+            return (
+                "Experimental long-horizon LTX-2.5 prompt: establish a stable camera state -> sustain one dominant subject-and-environment motion -> "
+                "settle/hold on a concrete terminal composition -> continuous synchronized audio when enabled. Fill time without sustained "
+                "camera travel. These are four pacing phases, not chapters, shots, or cuts. Emit one compact chronological paragraph."
+            )
+        return (
+            "Experimental long-horizon LTX-2.5 prompt: establish -> commit to one dominant continuous camera-and-subject path -> "
+            "sustain/reveal through most of the take -> settle/hold on a concrete terminal composition -> continuous synchronized "
+            "audio when enabled. These are four pacing phases, not chapters, shots, or cuts. Emit one compact chronological paragraph."
+        )
     if ltx_mode == "image_to_video":
+        if stable_camera:
+            return (
+                "LTX-2.5 I2V prompt: exact supplied first-frame facts -> one continuous plausible subject action with a locked/stabilized camera or one restrained single-axis move -> concrete ending composition -> synchronized sound when enabled. Write one chronological paragraph with no cuts."
+            )
         return (
             "LTX-2.5 I2V prompt: exact supplied first-frame facts -> one continuous plausible subject action and physically continuous camera path -> concrete ending composition -> synchronized sound when enabled. Compatible simultaneous or sequential camera-motion phases may form that path. Write one chronological paragraph with no cuts."
         )
@@ -6203,6 +6888,7 @@ def _creative_art_direction_phrase(
     creative_strength: float,
     target: str = "image",
     generation_mode: str = "text_to_video",
+    camera_capability: str = "advanced",
 ) -> str:
     mode = _normalize_creativity_mode(creativity_mode)
     strength = _normalize_creative_strength(creative_strength)
@@ -6215,6 +6901,23 @@ def _creative_art_direction_phrase(
             "image_to_video",
             "first_last_frame",
         }
+        if normalize_ltx25_camera_capability(camera_capability) == "stable":
+            if mode == "editorial":
+                phrase = f"{band.capitalize()} editorial treatment adds polished blocking, material response, restrained atmosphere, and causal sound."
+            elif mode == "cinematic":
+                phrase = f"{band.capitalize()} cinematic treatment adds filmic performance, motivated lighting and focus, atmosphere, and synchronized sound."
+            elif mode == "concept_art":
+                phrase = f"{band.capitalize()} concept-art treatment gives existing forms and materials coherent motion, color response, and atmospheric detail."
+            else:
+                phrase = f"{band.capitalize()} wild treatment drives bold performance, environmental motion, lighting response, and sound among the requested or visible elements."
+            camera_clause = (
+                "The camera remains locked or stabilized, or makes only one short gentle single-axis push, pull, pan, tilt, or lateral track before settling."
+            )
+            if conditioned:
+                return (
+                    f"{phrase} {camera_clause} The supplied frame anchors remain exact at their anchored instants; no new actor, location, cut, or unrelated action is introduced."
+                )
+            return f"{phrase} {camera_clause} No extra cut, actor, or unrelated action is introduced."
         if mode == "editorial":
             phrase = (
                 f"{band.capitalize()} editorial treatment keeps the action legible through polished blocking, precise subject-responsive tracking or reframing, material response, restrained atmosphere, and causal sound."
@@ -6753,6 +7456,12 @@ def _target_profile_config_to_dict(config: TargetProfileConfig | dict[str, Any] 
         "target_duration_seconds": max(0.0, _safe_float(data.get("target_duration_seconds"), 0.0)),
         "ltx_style": _clean_control_text(str(data.get("ltx_style", "")), 240),
         "ltx_generation_mode": normalize_ltx25_generation_mode(data.get("ltx_generation_mode", "auto")),
+        "ltx_long_horizon_mode": normalize_ltx25_long_horizon_mode(
+            data.get("ltx_long_horizon_mode", "off")
+        ),
+        "ltx_camera_capability": normalize_ltx25_camera_capability(
+            data.get("ltx_camera_capability", "stable")
+        ),
         "ideogram_aspect_ratio": str(data.get("ideogram_aspect_ratio", "1:1") or "1:1"),
         "ideogram_render_style": _clean_control_text(str(data.get("ideogram_render_style", "")), 240),
         "ideogram_exact_text": _sanitize_prompt_text(
@@ -6797,6 +7506,8 @@ def _make_target_profile_config(
     minimax_h3_dialogue_line_count: int = 2,
     minimax_h3_dialogue_guidance: str = "",
     ltx_generation_mode: str = "auto",
+    ltx_long_horizon_mode: str = "off",
+    ltx_camera_capability: str = "stable",
 ) -> TargetProfileConfig:
     data = _target_profile_config_to_dict(
         {
@@ -6817,6 +7528,8 @@ def _make_target_profile_config(
             "minimax_h3_dialogue_line_count": minimax_h3_dialogue_line_count,
             "minimax_h3_dialogue_guidance": minimax_h3_dialogue_guidance,
             "ltx_generation_mode": ltx_generation_mode,
+            "ltx_long_horizon_mode": ltx_long_horizon_mode,
+            "ltx_camera_capability": ltx_camera_capability,
         }
     )
     return TargetProfileConfig(**data)
@@ -6989,6 +7702,27 @@ def _fit_reference_image_to_video_frames(reference_image: Any, video_frames: Any
         return first_reference, report
 
 
+_MINIMAX_H3_CAMERA_SENTENCE_CONTRACT = (
+    "For every shot, immediately after its [Shot N] marker and, for Shot 2 onward, the required cut phrase, write "
+    "one explicit camera-behavior sentence. MiniMax H3 is not governed by the LTX Stable / base-model Camera Capability. "
+    "Honor explicit user and reference camera choreography exactly. When direction is absent, Faithful mode invents no "
+    "new choreography, while Editorial, Cinematic, Concept-art, and Wild modes may author shot-appropriate movement "
+    "proportional to creative strength that supports performance, rhythm, spatial legibility, and the available shot time; "
+    "do not default every unspecified shot to a locked hold. H3 may use a hold, push or pull, pan or tilt, track or crane, orbit or arc, roll or "
+    "rotation, spin or swirl, sweeping or whip movement, controlled shake, pronounced or layered parallax, or a coherent "
+    "compound/multi-axis path. These are permitted tools, not compulsory ingredients. For a moving shot, state the motion "
+    "type, support or path, direction, meaningful amplitude and speed, subject relationship, and intended ending framing, "
+    "and keep the motion physically continuous and achievable before the next cut. Tie pronounced parallax to named depth "
+    "layers and actual lateral, depth, or orbital camera travel. For a compound route, combine compatible simultaneous axes "
+    "or order its phases explicitly; a purposeful reversal is allowed when its timing and endpoint are clear. Never claim "
+    "that the camera is locked and traveling at the same instant, teleport the camera, or sacrifice subject and reference "
+    "readability for the entire shot. An incoming cut, shot size, angle, subject framing, or the word handheld "
+    "alone is not that shot's camera behavior. This declaration is structural, not decorative: never omit it to save words "
+    "in a dense multi-shot timeline. Use the exact fallback sentence 'The camera remains locked-off in a stable view.' only "
+    "when a static composition genuinely serves the shot and no requested, reference-required, or dynamically useful path applies."
+)
+
+
 _MINIMAX_H3_REFINABLE_REASONS = {
     "minimax_h3_prompt_truncated",
     "minimax_h3_extra_top_level_field",
@@ -7100,6 +7834,17 @@ def _build_minimax_h3_refinement_prompt(
     style_locks = _minimax_h3_requested_style_locks(user_prompt)
     configured_shot_count = _normalize_minimax_h3_shot_count(minimax_h3_shot_count)
     requested_shot_count = _minimax_h3_effective_shot_count(user_prompt, configured_shot_count)
+    parsed_candidate_shot_count = len(
+        re.findall(r"\[Shot \d+\]", candidate_prompt, flags=re.IGNORECASE)
+    )
+    (
+        minimum_detail_words,
+        target_detail_words_low,
+        target_detail_words_high,
+    ) = _minimax_h3_ref_detail_word_budget(
+        duration_seconds,
+        requested_shot_count or parsed_candidate_shot_count or 1,
+    )
     shot_count_source = (
         "target_profile"
         if configured_shot_count != "auto"
@@ -7144,8 +7889,40 @@ def _build_minimax_h3_refinement_prompt(
     if timeline_bound_instruction:
         corrections.append(timeline_bound_instruction)
     corrections.append(dialogue_instruction)
+    corrections.append(_MINIMAX_H3_CAMERA_SENTENCE_CONTRACT)
     if minimax_h3_mode == "ref2va":
         corrections.append(subject_count_instruction)
+        if any(
+            reason in reasons
+            for reason in (
+                "minimax_h3_ref_missing_detailed_description",
+                "minimax_h3_ref_style_opening_missing",
+                "minimax_h3_ref_detailed_description_short",
+            )
+        ):
+            required_shots = (
+                f"exactly {requested_shot_count} consecutive [Shot N] blocks"
+                if requested_shot_count
+                else "a complete consecutively numbered [Shot N] timeline"
+            )
+            corrections.append(
+                "Rebuild detailed_description rather than copying a blank or malformed section. Start with one or two concrete medium/style "
+                "sentences containing at least five words before [Shot 1], then write "
+                f"{required_shots}. The complete detailed_description must contain at least {minimum_detail_words} words; target about "
+                f"{target_detail_words_low} to {target_detail_words_high} words for this duration and shot count. Every shot must contain visible "
+                "action plus its own explicit camera-behavior sentence, and no placeholder or omitted-shot shorthand is allowed."
+                + (
+                    " For a dense timeline, keep each shot concise—about 20 to 35 words—so every required shot and the resolved final state fit in the response."
+                    if (requested_shot_count or parsed_candidate_shot_count) >= 4
+                    else " Keep the short shot physically plausible; do not pad it with extra cuts, actions, or camera moves merely to reach the word budget."
+                )
+            )
+        if "minimax_h3_ref_subject_definition_invalid" in reasons:
+            corrections.append(
+                "Rebuild subject_definitions. Every used <Subject N> must have exactly one consecutive, colon-delimited definition containing "
+                "at least four descriptive words and citing its declared <Picture N> or <Video N> source where applicable; do not leave a bare "
+                "Subject tag, and do not use any Subject tag that lacks a definition."
+            )
     if "minimax_h3_dialogue_count_mismatch" in reasons:
         corrections.append(
             f"The rewritten shot timeline must contain exactly {dialogue_line_count} complete <d>[Language] ...</d> blocks. "
@@ -7176,7 +7953,12 @@ def _build_minimax_h3_refinement_prompt(
             )
         )
     if "minimax_h3_shot_camera_unspecified" in reasons:
-        corrections.append("Give every shot a concrete camera move or an explicit locked/static hold, not only an angle or shot size.")
+        corrections.append(
+            "Repair every action-only or framing-only shot by inserting its explicit camera-behavior sentence. Preserve requested "
+            "or reference-authored choreography, and infer a physically coherent H3 camera path when it supports the performance, "
+            "rhythm, or spatial reveal. Orbiting, swirling, sweeping or whip movement, pronounced parallax, and coherent compound "
+            "paths are valid H3 choices. Use the exact locked-off fallback only when a static composition genuinely serves the shot."
+        )
     if "minimax_h3_requested_final_hold_missing" in reasons:
         corrections.append("Put the requested freeze or hold in the final shot and name the held composition.")
     if "minimax_h3_requested_visual_exclusion_missing" in reasons:
@@ -7255,8 +8037,8 @@ def _build_minimax_h3_refinement_prompt(
         retry_instruction = ""
         if strict_retry:
             retry_instruction = (
-                "This is the one bounded retry after an incomplete rewrite. Return no reasoning. Copy the candidate in full and make only "
-                "the listed corrections. Emit each exact heading once and end every heading line with its literal colon: subject_definitions:, "
+                "This is the one bounded retry after an incomplete rewrite. Return no reasoning. Preserve sections that already validate, but "
+                "replace every blank or invalid listed section instead of copying its defect. Emit each exact heading once and end every heading line with its literal colon: subject_definitions:, "
                 "summary:, retention_analysis:, detailed_description:, overall_soundscape:, and non_diegetic_music:. Never write "
                 "detail_description, leave a section blank, "
                 "drop a shot, stop mid-sentence, or place any content after the final JSON boundary.\n\n"
@@ -7290,7 +8072,8 @@ def _build_minimax_h3_refinement_prompt(
             "official bracketed task types. Give every independently defined visible label one fixed visual retention marker and every independently "
             "defined Audio label one fixed audio marker. Once an element is assigned <Subject N>, use that exact Subject tag in the shot timeline and "
             "use its <Picture N> or <Video N> source only as provenance, never as a replacement label. Put one or two concrete medium/style sentences before [Shot 1], then a detailed shot timeline "
-            "with stable reference labels, consecutive shots, increasing cut instants below the duration, explicit camera paths, causal continuity, "
+            "with stable reference labels, consecutive shots, increasing cut instants below the duration, the required explicit camera-behavior "
+            "sentence in every shot, causal continuity, "
             "synchronized sound, and a resolved final state. Do not use integrated_multimodal_description or a negative section.\n\n"
             f"Semantic Subject-count contract: {subject_count_instruction}\n\n"
             f"{retry_instruction}"
@@ -7354,6 +8137,8 @@ def _build_model_prompt(
     minimax_h3_dialogue_line_count: int = 2,
     minimax_h3_dialogue_guidance: str = "",
     ltx_generation_mode: str = "auto",
+    ltx_long_horizon_mode: str = "off",
+    ltx_camera_capability: str = "advanced",
 ) -> str:
     prompt_media_metadata = copy.deepcopy(media_metadata)
     if "minimax_h3_reference_manifest" in prompt_media_metadata:
@@ -7387,6 +8172,19 @@ def _build_model_prompt(
     )
     minimax_h3_shot_count = _normalize_minimax_h3_shot_count(minimax_h3_shot_count)
     minimax_h3_effective_shot_count = _minimax_h3_effective_shot_count(user_prompt, minimax_h3_shot_count)
+    minimax_h3_duration = _minimax_h3_duration_seconds(
+        media_metadata,
+        target_duration_seconds,
+        user_prompt,
+    )
+    (
+        minimax_h3_detail_minimum_words,
+        minimax_h3_detail_target_low,
+        minimax_h3_detail_target_high,
+    ) = _minimax_h3_ref_detail_word_budget(
+        minimax_h3_duration,
+        minimax_h3_effective_shot_count or 1,
+    )
     if minimax_h3_shot_count != "auto":
         minimax_h3_generation_shot_instruction = _minimax_h3_shot_count_instruction(minimax_h3_shot_count)
     elif minimax_h3_effective_shot_count:
@@ -7411,6 +8209,26 @@ def _build_model_prompt(
     audio_mode = _normalize_audio_mode(audio_mode)
     audio_guidance = _audio_guidance_text(audio_guidance)
     audio_instruction = _audio_instruction(audio_mode, audio_guidance, target_profile)
+    measured_audio_report = prompt_media_metadata.get("ltx_measured_audio_report")
+    if (
+        target_profile == "ltx"
+        and audio_mode != "visual_only"
+        and isinstance(measured_audio_report, dict)
+    ):
+        measured_audio_instruction = (
+            "An exact rendered song excerpt has already been selected for LTX audio-to-video conditioning. "
+            "Treat ltx_measured_audio_report as measured evidence and its excerpt timing as authoritative; "
+            "requested BPM, key, energy, or meter are not facts unless the report confirms them. Choreograph "
+            "body motion, dancing, reframing, and emphasis around the actual pulse and event density. Vocal-activity "
+            "proxies do not by themselves authorize visible singing or mouth articulation; a downstream LTX "
+            "performance-mode control decides whether the performer lip-syncs or dances without singing. Keep "
+            "identity-preserving movement calmer through dense transients or unstable passages and "
+            "place larger readable moves in the report's stable or lower-density spans. Do not print hashes, "
+            "scores, thresholds, paths, or diagnostic language in ltx_prompt, and do not invent quoted lyrics "
+            "that are absent from the user brief or audio guidance."
+        )
+    else:
+        measured_audio_instruction = "No decoded song measurement is connected."
     negative_prompt_mode = _normalize_negative_prompt_mode(negative_prompt_mode)
     negative_prompt_guidance = _negative_prompt_guidance_text(negative_prompt_guidance)
     negative_instruction = _negative_prompt_instruction(negative_prompt_mode, negative_prompt_guidance)
@@ -7441,9 +8259,10 @@ def _build_model_prompt(
         negative_prompt_mode,
         negative_prompt_guidance,
         ltx_generation_mode,
+        ltx_long_horizon_mode,
         user_prompt,
+        ltx_camera_capability,
     )
-    minimax_h3_duration = _minimax_h3_duration_seconds(media_metadata, target_duration_seconds, user_prompt)
     minimax_h3_timeline_bound_instruction = _minimax_h3_timeline_bound_instruction(
         minimax_h3_effective_shot_count,
         minimax_h3_duration,
@@ -7493,6 +8312,13 @@ def _build_model_prompt(
             controls["minimax_h3_visual_medium_lock"] = minimax_h3_medium_instruction
         if minimax_h3_style_locks:
             controls["minimax_h3_requested_style_locks"] = minimax_h3_style_locks
+    model_visible_controls = copy.deepcopy(controls)
+    if target_profile != "ltx":
+        model_visible_controls = {
+            key: value
+            for key, value in model_visible_controls.items()
+            if not key.startswith(("ltx_", "ltx25_"))
+        }
     creativity_instruction = _creativity_instruction(creativity_mode, creative_strength)
     if target_profile == "ltx":
         effective_ltx_mode = str(controls.get("ltx_generation_mode_effective", "text_to_video"))
@@ -7500,6 +8326,7 @@ def _build_model_prompt(
             creativity_mode,
             creative_strength,
             effective_ltx_mode,
+            str(controls.get("ltx_camera_capability", "advanced")),
         )
     if target_profile == "minimax_h3":
         creativity_instruction = (
@@ -7513,6 +8340,8 @@ def _build_model_prompt(
         ideogram_json_output,
         minimax_h3_mode,
         str(controls.get("ltx_generation_mode_effective", "text_to_video")),
+        bool(controls.get("ltx_long_horizon_active")),
+        str(controls.get("ltx_camera_capability", "advanced")),
     )
     media_grounding_mode = _media_grounding_mode(media_metadata)
     media_grounding_instruction = _media_grounding_instruction(media_metadata)
@@ -7558,17 +8387,49 @@ def _build_model_prompt(
         ltx_mode_effective,
         controls.get("ltx_planning_duration_seconds", 5.0),
         controls.get("ltx_complexity_limits"),
+        controls.get("ltx_long_horizon_mode", "off"),
+        audio_enabled=audio_mode != "visual_only",
+        camera_capability=controls.get("ltx_camera_capability", "advanced"),
     )
+    ltx_detail_scope = (
+        "visible detail"
+        if audio_mode == "visual_only"
+        else "visible and audible detail"
+    )
+    ltx_speech_audio_shape = (
+        "Do not include sound, music, speech, narration, voiceover, singing, ambience, Foley, room tone, or other audio cues."
+        if audio_mode == "visual_only"
+        else (
+            "If speech, narration, voiceover, or singing is requested, identify the speaker or off-screen narrator and delivery, including language or accent when relevant, and preserve any user-supplied wording verbatim. Put only the exact intelligible words intended to be heard inside balanced straight double quotation marks, escape those quotes correctly in JSON, and keep terminal punctuation immediately before the closing quote with no intervening whitespace. Keep acting, camera, action, and sound direction outside the quotes so LTX cannot interpret that prose as additional speech. For off-screen voiceover, explicitly say that visible subjects do not speak. For an exact single off-screen voiceover, describe every requested closing visual beat before the final voiceover attribution, then make the exact quoted words the final non-whitespace characters of the entire prompt. Never append a speech-stop sentence, camera or action direction, sound-design note, or any other prose after that final closing quotation mark. Otherwise do not invent dialogue. Weave concrete sound into the timeline beside the action."
+        )
+    )
+    stable_ltx_camera = normalize_ltx25_camera_capability(
+        controls.get("ltx_camera_capability", "advanced")
+    ) == "stable"
+    if stable_ltx_camera:
+        ltx_video_camera_shape = (
+            "When video evidence is supplied, observe its opening and closing framing and whether the camera is stable. Under Stable / base-model capability, do not transcribe or invent an orbit, arc, roll, rotation, spin, swirl, sweeping or whip move, dolly zoom, shake, handheld pursuit, compound path, reversal, pronounced parallax, or sustained camera travel; use a stable hold or one restrained single-axis equivalent while preserving subject action and blocking. "
+        )
+        ltx_conditioned_camera_shape = (
+            "For LTX I2V or FLF, creativity may change art direction, performance, lighting, environmental motion, and sound, but it may not raise camera ambition. When temporal camera evidence is absent, default to a locked/stabilized view or one short gentle push, pull, pan, tilt, or lateral track, then settle. Risky camera choreography requires Advanced / controlled camera. "
+        )
+    else:
+        ltx_video_camera_shape = (
+            "When video evidence is supplied, extract camera choreography before finalizing: first-frame shot size and angle, camera height and support, subject-camera relationship, movement type and direction, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, focus behavior, lens/depth changes, foreground-background parallax, and final frame. Preserve the opening framing, any visible camera movement or stable hold over time, and the closing framing inside the same paragraph. If the camera performs a compound move such as zooming out while rotating 180 degrees and following the subject across a room, describe it as one continuous camera-subject relationship with start and end framing. If the camera is mostly static, say that rather than inventing a zoom, pan, reveal, exit, or wider pull-back. "
+        )
+        ltx_conditioned_camera_shape = (
+            "If input is vague, add concrete production detail without adding unrequested characters, cuts, locations, or action beats. For LTX I2V or FLF, a non-faithful creativity mode may author mode-appropriate camera choreography even when a still frame contains no temporal camera evidence, unless the user or verified evidence explicitly requires a locked/static camera. Start from every anchored camera geometry exactly, keep the path physically continuous, and let compatible simultaneous or sequential camera-motion phases form one start-to-end path rather than treating them as separate shots or cuts. "
+        )
     ltx_shape: Any = (
         "Final LTX-2.5 positive prompt only. "
         f"{ltx_mode_contract} "
         "If image_identity_video_control synthesis is active, describe the reference-image subject performing the video action/control structure; the image controls identity and appearance, including face, hair, body type, wardrobe, accessories, styling, and distinguishing visual traits, while the video controls pose, depth, canny/edge layout, blocking, motion, timing, composition, camera choreography, and scene geometry. "
         "When this synthesis mode is active, do not copy the control-video subject's clothing, hair, face, body type, accessories, or styling unless explicitly requested, and do not let the person in the control video override the identity or appearance from the reference image. "
-        "If the user brief is short, complete only the visible and audible detail needed by the resolved generation mode and its duration budget. "
+        f"If the user brief is short, complete only the {ltx_detail_scope} needed by the resolved generation mode and its duration budget. "
         "When still-image evidence is supplied, preserve source time of day, ambient brightness, visible light sources, shadows, contrast, exposure, overexposed or blown highlights, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, dynamic range, and camera angle exactly at each anchored instant. A still anchor fixes that instant, not camera immobility afterward. "
-        "When video evidence is supplied, extract camera choreography before finalizing: first-frame shot size and angle, camera height and support, subject-camera relationship, movement type and direction, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, focus behavior, lens/depth changes, foreground-background parallax, and final frame. Preserve the opening framing, any visible camera movement or stable hold over time, and the closing framing inside the same paragraph. If the camera performs a compound move such as zooming out while rotating 180 degrees and following the subject across a room, describe it as one continuous camera-subject relationship with start and end framing. If the camera is mostly static, say that rather than inventing a zoom, pan, reveal, exit, or wider pull-back. "
-        "If input is vague, add concrete production detail without adding unrequested characters, cuts, locations, or action beats. For LTX I2V or FLF, a non-faithful creativity mode may author mode-appropriate camera choreography even when a still frame contains no temporal camera evidence, unless the user or verified evidence explicitly requires a locked/static camera. Start from every anchored camera geometry exactly, keep the path physically continuous, and let compatible simultaneous or sequential camera-motion phases form one start-to-end path rather than treating them as separate shots or cuts. "
-        "If speech, narration, voiceover, or singing is requested, identify the speaker or off-screen narrator and delivery, including language or accent when relevant, and preserve any user-supplied wording verbatim. Put only the exact intelligible words intended to be heard inside balanced straight double quotation marks, escape those quotes correctly in JSON, and keep terminal punctuation immediately before the closing quote with no intervening whitespace. Keep acting, camera, action, and sound direction outside the quotes so LTX cannot interpret that prose as additional speech. For off-screen voiceover, explicitly say that visible subjects do not speak. For an exact single off-screen voiceover, describe every requested closing visual beat before the final voiceover attribution, then make the exact quoted words the final non-whitespace characters of the entire prompt. Never append a speech-stop sentence, camera or action direction, sound-design note, or any other prose after that final closing quotation mark. Otherwise do not invent dialogue. If audio is enabled, weave concrete sound into the timeline beside the action. "
+        f"{ltx_video_camera_shape}"
+        f"{ltx_conditioned_camera_shape}"
+        f"{ltx_speech_audio_shape} "
         "No headings, timestamps, JSON, Markdown, shot labels unless requested, non-visual senses, or phrases like 'The scene opens with'."
     )
     if target_profile == "ideogram4":
@@ -7602,14 +8463,17 @@ def _build_model_prompt(
             "of fully_preserved, partially_preserved, attribute_transfer, weak_reference, followed by ' - ' and a concrete explanation of what remains "
             "and where it appears. For <Audio N>, use exactly one of fully_copy, partially_copy, reference, weak_reference. Do not put speaker IDs here. "
             "In detailed_description, first establish the immutable rendering medium and requested visual style in one or two natural-English sentences "
-            "before [Shot 1]. Then write a normally 350-500-word shot-by-shot playback description for generation tasks, scaling video edits to source "
-            "complexity. Shot 1 has no timestamp. Every later cut begins [Shot N] At MM:SS.mmm, followed by a natural-English cut phrase, with "
+            f"before [Shot 1]. Then write a shot-by-shot playback description targeting about {minimax_h3_detail_target_low} to "
+            f"{minimax_h3_detail_target_high} words for this duration and shot count, and never fewer than {minimax_h3_detail_minimum_words} words "
+            "for generation tasks; scale video edits to source "
+            "complexity. When many shots are requested, keep each shot concise—about 20 to 35 words—and prioritize emitting every required heading and "
+            "shot over decorative prose; never omit the detailed_description heading or collapse shots into placeholders. Shot 1 has no timestamp. Every later cut begins [Shot N] At MM:SS.mmm, followed by a natural-English cut phrase, with "
             "consecutive labels and strictly increasing cut instants below the selected duration; never use time ranges. "
             f"{minimax_h3_generation_shot_instruction} {minimax_h3_timeline_bound_instruction} Insert each reference label at "
             "its first clear appearance and wherever its declared role takes effect. At first appearance, concretely restate each important referenced "
             "subject's visible identity, position, action, lighting, and interaction rather than relying on the analysis sections as a plot summary. "
             "Silently track stable subject identity, design, wardrobe, props, screen geography, causal state changes, and final state across cuts. Give every "
-            "shot a concrete camera path or an explicit locked/static hold. "
+            f"shot its required camera behavior. {_MINIMAX_H3_CAMERA_SENTENCE_CONTRACT} "
             f"{minimax_h3_generation_dialogue_instruction} Cite <Audio N> only where its copy/reference relationship becomes audible. "
             "Put synchronized actions and sounds beside their visible causes. "
             "overall_soundscape summarizes ambience and physical sounds without repeating dialogue or audience-only music; non_diegetic_music specifies "
@@ -7635,8 +8499,7 @@ def _build_model_prompt(
             "defining traits after every cut. Each shot must begin from the prior shot's resulting position and state, then show a chronological cause, preparation, "
             "path of action, impact or counteraction, physical reaction, and observable result as appropriate. For a battle, establish both opponents and their "
             "screen geography before the first attack, show who targets whom, and carry every attack's consequence into the next beat. "
-            "Embed one coherent camera path per shot using zoom, push or pull, pan or truck, tilt or pedestal, arc, tracking, static hold, shake, POV, or roll, "
-            "including direction, speed, and amplitude when meaningful. Shot size, angle, or the word handheld alone is not a camera path. Use a cut only when it "
+            f"{_MINIMAX_H3_CAMERA_SENTENCE_CONTRACT} Use a cut only when it "
             "reveals genuinely new subject, space, state, viewpoint, or time. "
             f"{minimax_h3_generation_dialogue_instruction} For "
             "voiceover, use 'says in an off-screen voiceover' and state that the corresponding on-screen lips remain closed. Use <scenetrans> only when speech "
@@ -7744,7 +8607,7 @@ def _build_model_prompt(
             f"Verified evidence ledger: {_json_dumps(verified_ledger)}\n"
             f"Reference manifest: {minimax_h3_reference_manifest if minimax_h3_mode == 'ref2va' else 'not used'}\n"
             f"Structural media context: {_json_dumps(structural_metadata)}\n"
-            f"Target controls: {_json_dumps(controls)}\n"
+            f"Target controls: {_json_dumps(model_visible_controls)}\n"
             f"Creative direction: {creativity_instruction}\n"
             f"Audio mode: {audio_mode}\n"
             f"Audio instruction: {audio_instruction}\n"
@@ -7850,7 +8713,7 @@ def _build_model_prompt(
             "- Every defined <Subject N> must appear by that exact tag in retention_analysis and in the shot timeline. A source asset tag may accompany the Subject at first appearance, but it never replaces the Subject tag.\n"
             "- Return exactly subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, and non_diegetic_music in that order, separated by one blank line. End every literal heading line with its colon: subject_definitions:, summary:, retention_analysis:, detailed_description:, overall_soundscape:, non_diegetic_music:.\n"
             "- Use only official summary task types and fixed retention markers. Explain exact preservation, transfer, copy, or reference behavior for each independently defined item.\n"
-            "- Put one or two medium/style sentences before [Shot 1]. Then keep consecutive shot labels, natural-English camera direction, strictly increasing cut instants, stable subjects, causal continuity, and a resolved final state.\n"
+            "- Put one or two medium/style sentences before [Shot 1]. Then keep consecutive shot labels, a separate explicit camera-behavior sentence inside every shot, strictly increasing cut instants, stable subjects, causal continuity, and a resolved final state. Preserve requested or referenced camera choreography and freely use physically coherent H3 orbit, swirl, sweep/whip, parallax, or compound paths when they serve the shot; use a locked hold only when static framing genuinely serves it.\n"
             "- Return negative_prompt empty and fold only relevant user-requested exclusions into detailed_description without a negative section.\n"
             "- Preserve exact dialogue and visible text verbatim. Dialogue belongs only inside <d>[Language] ...</d> with a stable (Sx) speaker ID; soundscape must not repeat dialogue or music.\n"
             "- For visual_only audio mode, set both overall_soundscape and non_diegetic_music to N/A and do not use reference audio in the target timeline.\n"
@@ -7863,7 +8726,7 @@ def _build_model_prompt(
             "- Return negative_prompt empty and fold only relevant requested exclusions into integrated_multimodal_description without a negative section.\n"
             "- Preserve exactly one integrated_multimodal_description field, one overall_soundscape field, and one non_diegetic_music field in that order, separated by one blank line.\n"
             "- Shot 1 has no timestamp. Every later shot uses a strictly increasing MM:SS.mmm cut instant inside the selected duration; do not emit start-end ranges or overlapping ranges. Default to hard cuts; use a cross-dissolve, fade, or wipe only when explicitly requested.\n"
-            "- Give every shot a concrete camera path or explicit static hold; framing, angle, handheld, and 'the camera cuts' do not substitute for the camera path. End the last shot with a concrete final-frame composition and resolved visible state.\n"
+            "- Give every shot its own explicit camera-behavior sentence; framing, angle, handheld, and 'the camera cuts' do not substitute for that declaration. Preserve requested camera choreography and choose expressive, physically coherent H3 movement—including orbit, swirl, sweep/whip, pronounced parallax, or compound travel—when it serves the shot; use a locked hold only when static framing genuinely serves it. End the last shot with a concrete final-frame composition and resolved visible state.\n"
             "- Preserve exact dialogue and visible text verbatim. Dialogue belongs only inside <d>[Language] ...</d> with a stable (Sx) speaker ID; soundscape must not repeat dialogue or music.\n"
             "- Place each event-specific sound beside the visible event that causes it inside integrated_multimodal_description; overall_soundscape is only the scene-wide ambience and Foley summary.\n"
             "- non_diegetic_music specifies instrumentation, tempo/rhythm, and dynamic development, not abstract mood or the score's emotional purpose; use N/A when no score is present.\n"
@@ -7871,7 +8734,53 @@ def _build_model_prompt(
         )
     else:
         effective_ltx_mode = str(controls.get("ltx_generation_mode_effective", "text_to_video"))
-        if effective_ltx_mode == "legacy_video":
+        ltx_long_horizon_active = bool(controls.get("ltx_long_horizon_active"))
+        if stable_ltx_camera:
+            stable_camera_rule = (
+                "- Camera capability is Stable / base model and overrides creativity-driven camera ambition. Prefer a locked/static/stabilized camera; otherwise use only one short gentle single-axis push, pull, pan, tilt, or lateral track, then settle. Never author orbit, arc, roll, rotation, spin, swirl, sweeping/whip movement, dolly zoom, shake, handheld pursuit, compound/multi-axis travel, reversal, pronounced parallax, or sustained camera travel.\n"
+            )
+            if effective_ltx_mode == "legacy_video":
+                profile_rules = (
+                    "- Respect the selected negative prompt mode.\n"
+                    + stable_camera_rule
+                    + "- Preserve source-video subject action, pose, depth/canny layout, blocking, timing, composition, and opening/closing framing, but translate unsupported camera choreography to a stable hold or one safe single-axis equivalent. Select Advanced / controlled camera to preserve an observed risky camera path.\n"
+                    "- In image_identity_video_control, the reference image controls subject identity and appearance; do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling unless requested.\n"
+                )
+            elif effective_ltx_mode == "image_to_video" and ltx_long_horizon_active:
+                profile_rules = (
+                    "- Respect the selected negative prompt mode.\n"
+                    + stable_camera_rule
+                    + "- Experimental Long Horizon is active. Derive a minimal critical anchor set from the connected first frame, then use establish, commit, sustain/reveal, and settle/hold as elastic phases inside one shot.\n"
+                    "- Preserve the exact opening geometry and fill the long middle with readable subject, prop, lighting, atmospheric, environmental, and sound evolution rather than camera travel or extra plot beats. End on a concrete stable composition and hold.\n"
+                )
+            elif effective_ltx_mode == "image_to_video":
+                profile_rules = (
+                    "- Respect the selected negative prompt mode.\n"
+                    + stable_camera_rule
+                    + "- Sentence one must accurately ground the connected first-frame image: subject identity and count, appearance, environment, time of day, lighting, composition, shot scale, viewpoint, and opening camera geometry.\n"
+                    "- Continue from that exact frame in one plausible take with one achievable subject action and a concrete ending state. Carry creativity through art direction, performance, environmental motion, lighting, and sound without inventing camera travel.\n"
+                )
+            elif effective_ltx_mode == "first_last_frame" and ltx_long_horizon_active:
+                profile_rules = (
+                    "- Respect the selected negative prompt mode.\n"
+                    + stable_camera_rule
+                    + "- Experimental Long Horizon is active. Retain critical endpoint correspondences and use one causal subject-and-environment bridge inside a stable shot; fill time without sustained camera travel.\n"
+                    "- Settle into the supplied last-frame composition only near the end, then hold. If the endpoints require a compound camera bridge, require Advanced / controlled camera instead of inventing it under Stable.\n"
+                )
+            elif effective_ltx_mode == "first_last_frame":
+                profile_rules = (
+                    "- Respect the selected negative prompt mode.\n"
+                    + stable_camera_rule
+                    + "- Ground the connected first frame, preserve stable subject correspondences, and describe one causal subject-and-environment bridge ending in the exact supplied last frame. Use the least-invasive stable camera state compatible with both endpoints.\n"
+                    "- If endpoint camera geometries cannot be joined by a locked or single-axis stabilized bridge, require Advanced / controlled camera rather than authoring compound or reversing travel.\n"
+                )
+            else:
+                profile_rules = (
+                    "- Respect the selected negative prompt mode.\n"
+                    + stable_camera_rule
+                    + "- This is unconditioned LTX-2.5 text-to-video. Establish subjects, setting, lighting, composition, shot scale, viewpoint, and a stable camera state directly from the brief. Use only duration-budgeted cuts and action beats.\n"
+                )
+        elif effective_ltx_mode == "legacy_video":
             profile_rules = (
                 "- Respect the selected negative prompt mode.\n"
                 "- This is the backward-compatible LTX source-video path. If media_synthesis_mode is image_identity_video_control, the reference image controls subject identity and appearance: face, hair, body type, wardrobe, accessories, styling, and distinguishing visual traits. The video controls pose, depth, canny/edge layout, composition, motion, timing, camera choreography, blocking, and scene geometry.\n"
@@ -7880,12 +8789,29 @@ def _build_model_prompt(
                 "- Preserve complex visible camera moves as continuous relationships, not generic labels. For example, if the source zooms out while rotating 180 degrees and tracking the actress to the other side of the room, say plainly where the camera starts, how it moves relative to her, and where it settles.\n"
                 "- Preserve the clip chronologically by keeping the opening framing, any visible camera motion or stable hold, and the closing framing. If the source does not visibly zoom, pan, reveal, pull back, widen, rotate, orbit, or stage a new action beat, do not invent one.\n"
             )
+        elif effective_ltx_mode == "image_to_video" and ltx_long_horizon_active:
+            profile_rules = (
+                "- Respect the selected negative prompt mode.\n"
+                "- Experimental Long Horizon is active. Silently derive a minimal critical anchor set from the connected first frame, but do not dump a full static inventory into the emitted caption. Open with only identity, count, key props, lighting, and spatial relationships that must be conserved; then describe what changes next.\n"
+                "- Continue from the exact frame in one physically plausible take. Treat establish, commit, sustain/reveal, and settle/hold as four elastic pacing phases inside that same shot, never as chapters or cuts.\n"
+                "- Use one dominant camera intention, no unrequested reversal, and at most four independent causal actions. Fill the long middle with sustained travel, parallax, micro-motion, ambience, and synchronized transient sounds rather than extra plot beats.\n"
+                "- Preserve every anchor that the brief does not ask to change. Do not freeze, omit, or weaken an identity, object, lighting, environment, or state transformation that the user explicitly requests.\n"
+                "- End in a concrete observable composition, decelerate into it only near the end, and hold. Keep one continuous audio identity when audio is enabled.\n"
+            )
         elif effective_ltx_mode == "image_to_video":
             profile_rules = (
                 "- Respect the selected negative prompt mode.\n"
                 "- Sentence one must accurately ground the connected first-frame image: subject identity and count, appearance, environment, time of day, lighting, composition, shot scale, viewpoint, and opening camera geometry. A still frame does not establish a temporal static or moving camera state.\n"
                 "- Continue from that exact frame in one physically plausible take. Do not use a cut, montage, teleport, abrupt reframe, contradictory location or lighting, or an unseen extra actor required to execute the main action.\n"
                 "- Use the LTX-2.5 duration limits in Target controls; prefer one achievable subject action and one physically continuous camera path with a concrete end state. That path may contain compatible simultaneous or sequential camera-motion phases and may be assertive, fast, or compound when the selected creativity mode and strength call for it. Do not collapse non-faithful modes into a locked shot, slow zoom, or generic pan merely because the input is a still image.\n"
+            )
+        elif effective_ltx_mode == "first_last_frame" and ltx_long_horizon_active:
+            profile_rules = (
+                "- Respect the selected negative prompt mode.\n"
+                "- Experimental Long Horizon is active. Silently retain only the critical endpoint correspondences and causal state needed to join the supplied frames; do not exhaustively recaption either still image.\n"
+                "- Use establish, commit, sustain/reveal, and settle/hold as four elastic pacing phases inside one continuous causal bridge, never as chapters or cuts.\n"
+                "- Use one dominant camera intention and at most four independent causal actions. Preserve every stable anchor while still carrying out every endpoint or transformation explicitly requested by the brief.\n"
+                "- Decelerate into the supplied last-frame composition only near the end, then hold it. Keep one continuous audio identity when audio is enabled.\n"
             )
         elif effective_ltx_mode == "first_last_frame":
             profile_rules = (
@@ -7902,6 +8828,12 @@ def _build_model_prompt(
                 "- Prefer a single coherent shot when the brief does not require a meaningful cut.\n"
             )
     model_facing_controls = dict(controls)
+    if target_profile != "ltx":
+        model_facing_controls = {
+            key: value
+            for key, value in model_facing_controls.items()
+            if not key.startswith(("ltx_", "ltx25_"))
+        }
     if target_profile == "ltx" and isinstance(controls.get("ltx_complexity_limits"), dict):
         # Keep the duration-scaled motion-phase value for host diagnostics and
         # compatibility, but do not show that advisory integer to Director.
@@ -7909,6 +8841,17 @@ def _build_model_prompt(
         model_facing_limits = dict(controls["ltx_complexity_limits"])
         model_facing_limits.pop("recommended_camera_motion_phases", None)
         model_facing_controls["ltx_complexity_limits"] = model_facing_limits
+        long_plan = controls.get("ltx_long_horizon_plan")
+        if isinstance(long_plan, dict):
+            # The full schedule is already expressed as elastic prose in the
+            # compiler contract. Keep only status here so the raw phase array
+            # cannot be mistaken for extra shots or requested JSON output.
+            model_facing_controls["ltx_long_horizon_plan"] = {
+                "requested_mode": long_plan.get("requested_mode", "off"),
+                "active": bool(long_plan.get("active")),
+                "activation_reason": long_plan.get("activation_reason", "disabled"),
+                "experimental": bool(long_plan.get("experimental")),
+            }
     dialogue_output_rule = (
         f"- MiniMax H3 dialogue contract: {minimax_h3_generation_dialogue_instruction}\n"
         if target_profile == "minimax_h3"
@@ -7944,6 +8887,7 @@ def _build_model_prompt(
         f"Audio mode: {audio_mode}\n"
         f"Audio instruction: {audio_instruction}\n"
         f"Audio guidance: {audio_guidance or 'none'}\n"
+        f"Measured audio instruction: {measured_audio_instruction}\n"
         f"Negative prompt mode: {negative_prompt_mode}\n"
         f"Negative prompt instruction: {negative_instruction}\n"
         f"Negative prompt guidance: {negative_prompt_guidance or 'none'}\n"
@@ -7971,6 +8915,9 @@ def _template_packet(
     creative_strength: float = 0.6,
     negative_prompt_mode: str = "auto",
     negative_prompt_guidance: str = "",
+    ltx_generation_mode: str = "auto",
+    ltx_long_horizon_mode: str = "off",
+    ltx_camera_capability: str = "advanced",
 ) -> dict[str, Any]:
     target_profile = _normalize_target_profile(target_profile)
     negative_prompt_mode = _normalize_negative_prompt_mode(negative_prompt_mode)
@@ -8010,12 +8957,17 @@ def _template_packet(
         creative_strength,
         negative_prompt_mode,
         negative_prompt_guidance,
+        ltx_generation_mode,
+        ltx_long_horizon_mode,
+        user_prompt,
+        ltx_camera_capability,
     )
     art_direction = _creative_art_direction_phrase(
         creativity_mode,
         creative_strength,
         target_profile,
         str(controls.get("ltx_generation_mode_effective", "text_to_video")),
+        str(controls.get("ltx_camera_capability", "advanced")),
     )
     effective_duration = _effective_duration_seconds(media_metadata, target_duration_seconds) or duration_seconds
     if target_profile == "minimax_h3":
@@ -8212,6 +9164,9 @@ def _packet_from_plain_text_output(
     negative_prompt_mode: str,
     negative_prompt_guidance: str,
     max_output_chars: int,
+    ltx_generation_mode: str = "auto",
+    ltx_long_horizon_mode: str = "off",
+    ltx_camera_capability: str = "advanced",
 ) -> dict[str, Any] | None:
     profile = _normalize_target_profile(target_profile)
     text = (
@@ -8245,6 +9200,9 @@ def _packet_from_plain_text_output(
         creative_strength,
         negative_prompt_mode,
         negative_prompt_guidance,
+        ltx_generation_mode,
+        ltx_long_horizon_mode,
+        ltx_camera_capability,
     )
     plain = _clean_prompt_request_text(ltx_labeled or ideogram_labeled or text)
     if profile == "ideogram4":
@@ -8429,6 +9387,9 @@ def repair_or_salvage_prompt_packet(
                 creative_strength,
                 target["negative_prompt_mode"],
                 target["negative_prompt_guidance"],
+                target["ltx_generation_mode"],
+                target["ltx_long_horizon_mode"],
+                target["ltx_camera_capability"],
             )
             parsed["minimax_h3_prompt"] = native_h3_prompt
             packet_metadata = (
@@ -8523,9 +9484,16 @@ def repair_or_salvage_prompt_packet(
                 context.user_prompt,
                 h3_mode,
             )
-            parsed["minimax_h3_prompt"] = _apply_minimax_h3_sound_fidelity(
+            sound_repaired_h3_prompt = _apply_minimax_h3_sound_fidelity(
                 style_locked_h3_prompt,
                 context.user_prompt,
+                h3_mode,
+            )
+            (
+                parsed["minimax_h3_prompt"],
+                camera_hold_repaired_shots,
+            ) = _repair_minimax_h3_unspecified_shot_cameras(
+                sound_repaired_h3_prompt,
                 h3_mode,
             )
             if not isinstance(parsed.get("metadata"), dict):
@@ -8545,10 +9513,16 @@ def repair_or_salvage_prompt_packet(
                 if not isinstance(parsed.get("metadata"), dict):
                     parsed["metadata"] = {}
                 parsed["metadata"]["minimax_h3_style_locks_injected"] = True
-            if parsed["minimax_h3_prompt"] != style_locked_h3_prompt:
+            if sound_repaired_h3_prompt != style_locked_h3_prompt:
                 if not isinstance(parsed.get("metadata"), dict):
                     parsed["metadata"] = {}
                 parsed["metadata"]["minimax_h3_sound_fidelity_repaired"] = True
+            if camera_hold_repaired_shots:
+                parsed["metadata"]["minimax_h3_camera_contract_repair"] = {
+                    "strategy": "locked_off_stable_view",
+                    "shots": camera_hold_repaired_shots,
+                    "repair_count": len(camera_hold_repaired_shots),
+                }
             if dialogue_transport_repairs:
                 parsed["metadata"]["minimax_h3_dialogue_transport_repairs"] = list(
                     dialogue_transport_repairs
@@ -8591,6 +9565,9 @@ def repair_or_salvage_prompt_packet(
         target["negative_prompt_mode"],
         target["negative_prompt_guidance"],
         int(max_output_chars),
+        target["ltx_generation_mode"],
+        target["ltx_long_horizon_mode"],
+        target["ltx_camera_capability"],
     )
     if salvaged is not None:
         return salvaged, False, "Model output was not valid JSON; labeled/plain text salvage was used."
@@ -8611,6 +9588,9 @@ def repair_or_salvage_prompt_packet(
         creative_strength,
         target["negative_prompt_mode"],
         target["negative_prompt_guidance"],
+        target["ltx_generation_mode"],
+        target["ltx_long_horizon_mode"],
+        target["ltx_camera_capability"],
     )
     return fallback, False, "Model output was empty or unusable; template fallback packet was used."
 
@@ -8677,6 +9657,9 @@ def _packet_to_prompt_outputs(
                 creative_strength,
                 target["negative_prompt_mode"],
                 target["negative_prompt_guidance"],
+                target["ltx_generation_mode"],
+                target["ltx_long_horizon_mode"],
+                target["ltx_camera_capability"],
             )
             ltx_prompt = _prompt_field_to_text(replacement.get("ltx_prompt", ""), prompt_fallback, int(max_output_chars))
             packet.setdefault("metadata", {})["visual_grounding_warning"] = (
@@ -8738,6 +9721,9 @@ def _packet_to_prompt_outputs(
                 creative_strength,
                 target["negative_prompt_mode"],
                 target["negative_prompt_guidance"],
+                target["ltx_generation_mode"],
+                target["ltx_long_horizon_mode"],
+                target["ltx_camera_capability"],
             )
             ideogram_prompt = _ideogram_prompt_value_to_text(
                 replacement.get("ideogram_prompt", ""),
@@ -8845,17 +9831,30 @@ def _packet_to_prompt_outputs(
             context.user_prompt,
             h3_mode,
         )
-        packet["minimax_h3_prompt"] = _apply_minimax_h3_sound_fidelity(
+        sound_repaired_h3_prompt = _apply_minimax_h3_sound_fidelity(
             style_locked_h3_prompt,
             context.user_prompt,
+            h3_mode,
+        )
+        (
+            packet["minimax_h3_prompt"],
+            camera_hold_repaired_shots,
+        ) = _repair_minimax_h3_unspecified_shot_cameras(
+            sound_repaired_h3_prompt,
             h3_mode,
         )
         if medium_locked_h3_prompt != normalized_h3_prompt:
             packet_metadata["minimax_h3_visual_medium_lock_injected"] = True
         if style_locked_h3_prompt != medium_locked_h3_prompt:
             packet_metadata["minimax_h3_style_locks_injected"] = True
-        if packet["minimax_h3_prompt"] != style_locked_h3_prompt:
+        if sound_repaired_h3_prompt != style_locked_h3_prompt:
             packet_metadata["minimax_h3_sound_fidelity_repaired"] = True
+        if camera_hold_repaired_shots:
+            packet_metadata["minimax_h3_camera_contract_repair"] = {
+                "strategy": "locked_off_stable_view",
+                "shots": camera_hold_repaired_shots,
+                "repair_count": len(camera_hold_repaired_shots),
+            }
         dialogue_reasons = _minimax_h3_prompt_validation_reasons(
             packet["minimax_h3_prompt"],
             _minimax_h3_duration_seconds(
@@ -10511,6 +11510,8 @@ def _run_generation_packet_legacy(
         target["minimax_h3_dialogue_line_count"],
         target["minimax_h3_dialogue_guidance"],
         target["ltx_generation_mode"],
+        target["ltx_long_horizon_mode"],
+        target["ltx_camera_capability"],
     )
     raw_output = ""
     answer_text = ""
@@ -11597,6 +12598,25 @@ def _run_generation_packet_legacy(
                     refinement_report["candidate_reasons"] = best_candidate_reasons
                     refinement_report["best_candidate_attempt"] = best_candidate_attempt
                     refinement_report["best_candidate_rank"] = list(best_candidate_rank)
+                    if (
+                        best_candidate_attempt > 0
+                        and best_candidate_rank[0] == 0
+                        and parse_valid
+                        and not salvage_warning
+                    ):
+                        # Keep strict fail-closed readiness, but do not throw away a
+                        # parse-valid refinement that is strictly closer to the
+                        # target contract than the initial candidate.  This makes
+                        # the next bounded retry start from actual progress instead
+                        # of repeatedly presenting the stale original failures.
+                        packet["minimax_h3_prompt"] = best_candidate_prompt
+                        refinement_report["applied_best_rejected_candidate"] = True
+                        refinement_report["applied_best_rejected_candidate_attempt"] = (
+                            best_candidate_attempt
+                        )
+                        refinement_report["applied_best_rejected_candidate_reasons"] = list(
+                            best_candidate_reasons
+                        )
                 refinement_report["backend_seconds"] = round(refinement_backend_seconds, 3)
         if refinement_report:
             if not isinstance(packet.get("metadata"), dict):
@@ -11638,6 +12658,9 @@ def _run_generation_packet_legacy(
             creative_strength,
             target["negative_prompt_mode"],
             target["negative_prompt_guidance"],
+            target["ltx_generation_mode"],
+            target["ltx_long_horizon_mode"],
+            target["ltx_camera_capability"],
         )
         packet.setdefault("metadata", {})["fallback_reason"] = fallback_reason
         postprocess_seconds = time.perf_counter() - postprocess_start
@@ -11687,6 +12710,8 @@ def _run_generation_packet_legacy(
             ),
             "ltx_style": target["ltx_style"],
             "ltx_generation_mode_requested": target["ltx_generation_mode"],
+            "ltx_long_horizon_mode_requested": target["ltx_long_horizon_mode"],
+            "ltx_camera_capability": target["ltx_camera_capability"],
             "ideogram_aspect_ratio": target["ideogram_aspect_ratio"],
             "ideogram_render_style": target["ideogram_render_style"],
             "ideogram_exact_text": target["ideogram_exact_text"],
@@ -14013,7 +15038,7 @@ class DiffusionGemmaReferencePrep:
                         "tooltip": "Off is the efficient default: images below the requested long edge are never enlarged. Enable only when you intentionally want a fixed larger Director-analysis size.",
                     },
                 ),
-            }
+            },
         }
 
     RETURN_TYPES = ("IMAGE", "STRING", "INT", "INT", "STRING")
@@ -14430,14 +15455,30 @@ class DiffusionGemmaLTX25TargetProfile:
                         "tooltip": "Optional custom LTX negative prompt text.",
                     },
                 ),
-            }
+                "long_horizon_mode": (
+                    ["Off", "Auto (>20 seconds)", "On"],
+                    {
+                        "default": "Off",
+                        "tooltip": "Experimental. Off preserves the existing compiler. Auto activates only above 20 seconds. On forces a silent establish → commit → sustain/reveal → settle/hold subject/environment continuity plan, a compact ≤200-word caption, and advisory diagnostics. Stable camera capability fills the long middle without sustained camera travel.",
+                    },
+                ),
+            },
+            "optional": {
+                "camera_capability": (
+                    ["Stable / base model", "Advanced / controlled camera"],
+                    {
+                        "default": "Stable / base model",
+                        "tooltip": "Stable is the safe default for unassisted LTX I2V: locked/stabilized framing or one restrained push, pull, pan, tilt, or lateral track. Advanced preserves ambitious orbit, roll, sweeping-parallax, compound, or controlled-camera choreography and should be used only with suitable motion control or a camera LoRA.",
+                    },
+                ),
+            },
         }
 
     RETURN_TYPES = (TARGET_PROFILE_TYPE, "STRING")
     RETURN_NAMES = ("target_profile_config", "target_profile_json")
     FUNCTION = "build"
     CATEGORY = CATEGORY
-    DESCRIPTION = "LTX-2.5-only target profile with generation mode, duration, style, audio, and negative-prompt controls."
+    DESCRIPTION = "LTX-2.5-only target profile with generation mode, duration, style, audio, negative-prompt, and experimental long-horizon planning controls."
 
     def build(
         self,
@@ -14448,6 +15489,8 @@ class DiffusionGemmaLTX25TargetProfile:
         audio_guidance: str,
         negative_prompt_mode: str,
         negative_prompt_guidance: str,
+        long_horizon_mode: str = "Off",
+        camera_capability: str = "Stable / base model",
     ):
         config = _make_target_profile_config(
             target_profile="ltx",
@@ -14458,6 +15501,8 @@ class DiffusionGemmaLTX25TargetProfile:
             negative_prompt_mode=negative_prompt_mode,
             negative_prompt_guidance=negative_prompt_guidance,
             ltx_generation_mode=generation_mode,
+            ltx_long_horizon_mode=long_horizon_mode,
+            ltx_camera_capability=camera_capability,
         )
         return _target_profile_node_result(config)
 
@@ -14554,7 +15599,19 @@ class DiffusionGemmaMiniMaxH3TargetProfile:
                         "tooltip": "Unwanted elements or behaviors to express as concise natural-language exclusions inside the H3 prompt, not as a separate negative prompt.",
                     },
                 ),
-            }
+            },
+            "optional": {
+                "shot_count_override": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": _MINIMAX_H3_MAX_CUSTOM_SHOT_COUNT,
+                        "step": 1,
+                        "tooltip": "0 keeps the visible native [Shot N] selector. A positive value overrides only Director's native storyboard/cut count; never connect a Project Master generation-lane count here.",
+                    },
+                ),
+            },
         }
 
     RETURN_TYPES = (TARGET_PROFILE_TYPE, "STRING")
@@ -14576,7 +15633,15 @@ class DiffusionGemmaMiniMaxH3TargetProfile:
         dialogue_guidance: str,
         negative_prompt_mode: str,
         negative_prompt_guidance: str,
+        shot_count_override: int = 0,
     ):
+        resolved_shot_count = _resolve_minimax_h3_shot_count(shot_count, custom_shot_count)
+        try:
+            override = int(shot_count_override)
+        except (TypeError, ValueError, OverflowError):
+            override = 0
+        if 1 <= override <= _MINIMAX_H3_MAX_CUSTOM_SHOT_COUNT:
+            resolved_shot_count = str(override)
         config = _make_target_profile_config(
             target_profile="minimax_h3",
             audio_mode=audio_mode,
@@ -14585,7 +15650,7 @@ class DiffusionGemmaMiniMaxH3TargetProfile:
             negative_prompt_mode=negative_prompt_mode,
             negative_prompt_guidance=negative_prompt_guidance,
             minimax_h3_mode=generation_mode,
-            minimax_h3_shot_count=_resolve_minimax_h3_shot_count(shot_count, custom_shot_count),
+            minimax_h3_shot_count=resolved_shot_count,
             minimax_h3_dialogue_mode=dialogue_mode,
             minimax_h3_dialogue_line_count=dialogue_line_count,
             minimax_h3_dialogue_guidance=dialogue_guidance,
@@ -14751,6 +15816,20 @@ class DiffusionGemmaTargetProfile:
                         "tooltip": "Auto selects text-to-video when Context Hub has no frame, image-to-video from its first-frame image socket, and first+last-frame only when both dedicated frame sockets are connected. Override only for unusual graph wiring.",
                     },
                 ),
+                "ltx_long_horizon_mode": (
+                    ["Off", "Auto (>20 seconds)", "On"],
+                    {
+                        "default": "Off",
+                        "tooltip": "Compatibility control for LTX only. Auto activates the experimental long-horizon compiler above 20 seconds; Off preserves prior behavior.",
+                    },
+                ),
+                "ltx_camera_capability": (
+                    ["Stable / base model", "Advanced / controlled camera"],
+                    {
+                        "default": "Stable / base model",
+                        "tooltip": "Compatibility control for LTX only. Stable avoids camera paths that normally require dedicated motion control or a camera LoRA; Advanced preserves the prior ambitious camera policy.",
+                    },
+                ),
             },
         }
 
@@ -14779,6 +15858,8 @@ class DiffusionGemmaTargetProfile:
         minimax_h3_dialogue_line_count: int = 2,
         minimax_h3_dialogue_guidance: str = "",
         ltx_generation_mode: str = "Auto (recommended)",
+        ltx_long_horizon_mode: str = "Off",
+        ltx_camera_capability: str = "Stable / base model",
     ):
         config = _make_target_profile_config(
             target_profile,
@@ -14801,6 +15882,8 @@ class DiffusionGemmaTargetProfile:
             minimax_h3_dialogue_line_count,
             minimax_h3_dialogue_guidance,
             ltx_generation_mode=ltx_generation_mode,
+            ltx_long_horizon_mode=ltx_long_horizon_mode,
+            ltx_camera_capability=ltx_camera_capability,
         )
         return _target_profile_node_result(config)
 
@@ -15168,6 +16251,74 @@ def _director_cache_payload(
     }
 
 
+def _normalize_measured_audio_report_json(value: Any) -> dict[str, Any] | None:
+    """Validate one bounded machine report for LTX audio-aware direction."""
+
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        parsed: Any = copy.deepcopy(value)
+    else:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        if len(text) > 100_000:
+            raise ValueError("Measured audio report JSON is too large.")
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Measured audio report must be one valid JSON object.") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("Measured audio report must be one valid JSON object.")
+
+    def bounded(item: Any, depth: int = 0) -> Any:
+        if depth > 5:
+            return "[depth limited]"
+        if item is None or isinstance(item, (bool, int)):
+            return item
+        if isinstance(item, float):
+            return round(item, 6) if math.isfinite(item) else None
+        if isinstance(item, str):
+            return item[:800]
+        if isinstance(item, dict):
+            result: dict[str, Any] = {}
+            for key, child in list(item.items())[:64]:
+                result[str(key)[:96]] = bounded(child, depth + 1)
+            return result
+        if isinstance(item, (list, tuple)):
+            return [bounded(child, depth + 1) for child in list(item)[:32]]
+        return str(item)[:800]
+
+    normalized = bounded(parsed)
+    assert isinstance(normalized, dict)
+    if len(_json_dumps(normalized)) > 20_000:
+        raise ValueError(
+            "Measured audio report is too detailed for Director. Connect the compact QC report output."
+        )
+    return normalized
+
+
+def _context_with_measured_audio_report(
+    context: GemmaContext,
+    measured_audio_report_json: Any,
+) -> GemmaContext:
+    if not isinstance(context, GemmaContext):
+        raise TypeError("gemma_context must come from DiffusionGemma Context Hub.")
+    report = _normalize_measured_audio_report_json(measured_audio_report_json)
+    if report is None:
+        return context
+    metadata = copy.deepcopy(context.media_metadata)
+    metadata["ltx_measured_audio_report"] = report
+    return GemmaContext(
+        user_prompt=context.user_prompt,
+        images=context.images,
+        source=context.source,
+        media_metadata=metadata,
+        visual_description=context.visual_description,
+        warnings=list(context.warnings),
+    )
+
+
 class DiffusionGemmaCoTGenerator:
     @classmethod
     def INPUT_TYPES(cls):
@@ -15190,7 +16341,7 @@ class DiffusionGemmaCoTGenerator:
                     ["faithful", "editorial", "cinematic", "concept_art", "wild"],
                     {
                         "default": "editorial",
-                        "tooltip": "All five modes apply to LTX I2V/FLF. A first-frame anchor fixes only its opening instant; an explicit camera path or static/locked request always wins. When future motion is unspecified, non-faithful modes may author mode-appropriate dynamic continuous choreography. This does not change sampling randomness, temperature, or seed.",
+                        "tooltip": "All five modes apply to MiniMax H3 and LTX I2V/FLF. An explicit camera path or static/locked request always wins. For H3, non-faithful modes may author expressive, physically coherent per-shot choreography. For conditioned LTX, a frame anchor fixes only its anchored instant and the LTX Camera Capability still governs future-path ambition. This does not change sampling randomness, temperature, or seed.",
                     },
                 ),
                 "creative_strength": (
@@ -15200,7 +16351,7 @@ class DiffusionGemmaCoTGenerator:
                         "min": 0.0,
                         "max": 1.5,
                         "step": 0.05,
-                        "tooltip": "Intensity inside the selected creativity mode: 0-0.05 faithful, up to 0.35 subtle, up to 0.8 moderate, up to 1.15 strong, then maximal. For LTX this also scales continuous camera-path ambition; it does not randomize output or authorize extra cuts, actors, or unrelated actions.",
+                        "tooltip": "Intensity inside the selected creativity mode: 0-0.05 faithful, up to 0.35 subtle, up to 0.8 moderate, up to 1.15 strong, then maximal. MiniMax H3 scales shot-appropriate camera ambition without inheriting LTX's Camera Capability. For LTX, camera ambition scales only with Advanced / controlled camera; Stable / base model overrides it. This does not randomize output or authorize extra cuts, actors, or unrelated actions.",
                     },
                 ),
                 "thinking_mode": (["auto", "on", "off"], {"default": "auto"}),
@@ -15218,12 +16369,21 @@ class DiffusionGemmaCoTGenerator:
                     DIRECTOR_CACHE_MODE_CHOICES,
                     {
                         "default": "reuse",
-                        "tooltip": "reuse keeps an unchanged graph branch cached and can serve a verified disk result after restart; refresh recomputes and replaces an eligible disk result; off recomputes every queue without disk caching. Refresh does not randomize: identical inputs plus a fixed Director seed are intentionally reproducible. Select refresh once to retry an unchanged blocked result.",
+                        "tooltip": "reuse keeps an unchanged graph branch cached and can serve a verified disk result after restart; refresh recomputes and replaces an eligible disk result; off recomputes every queue without disk caching. Refresh does not randomize: identical inputs plus a fixed Director seed are intentionally reproducible. Select refresh for one retry only, queue once, then immediately return this control to reuse; leaving refresh selected reruns Director on every queue.",
                     },
                 ),
             },
             "optional": {
                 "grounding_guard_config": (GROUNDING_GUARD_TYPE,),
+                "measured_audio_report_json": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "forceInput": True,
+                        "tooltip": "Connect the compact report from Music Audition + QC after ACE-Step renders. Director will choreograph the LTX shot around the selected waveform's measured pulse, transient density, tonal stability, and excerpt timing instead of guessing from requested metadata.",
+                    },
+                ),
             },
             "hidden": {
                 "unique_id": "UNIQUE_ID",
@@ -15268,12 +16428,17 @@ class DiffusionGemmaCoTGenerator:
         max_new_tokens: int = 1024,
         director_cache_mode: str = "reuse",
         grounding_guard_config: GroundingGuardConfig | dict[str, Any] | str | None = None,
+        measured_audio_report_json: str = "",
         unique_id: str | None = None,
     ):
         director_start = time.perf_counter()
         cache_mode = _normalize_director_cache_mode(director_cache_mode)
         runtime_config = _runtime_config_with_temperature(model_config, temperature)
         guard = normalize_grounding_guard_config(grounding_guard_config)
+        director_context = _context_with_measured_audio_report(
+            gemma_context,
+            measured_audio_report_json,
+        )
         metrics = _new_director_runtime_metrics(cache_mode)
         metric_token = _CURRENT_DIRECTOR_RUNTIME.set(metrics)
         cache_key = ""
@@ -15293,7 +16458,7 @@ class DiffusionGemmaCoTGenerator:
                 try:
                     cache_key = _director_cache_key(
                         runtime_config,
-                        gemma_context,
+                        director_context,
                         target_profile_config,
                         guard,
                         temperature=temperature,
@@ -15349,7 +16514,7 @@ class DiffusionGemmaCoTGenerator:
             peak_tracking = _reset_director_peak_vram()
             packet, raw_output, reasoning_text, _fallback_reason, _parse_valid, _salvage_warning, metadata = _run_generation_packet(
                 runtime_config,
-                gemma_context,
+                director_context,
                 target_profile_config,
                 DEFAULT_MASTER_PROMPT,
                 True,
@@ -15432,6 +16597,13 @@ def _splatstage_blueprint_schema_path() -> Path:
     return Path(__file__).resolve().parent / "schemas" / "splatstage_show_blueprint.schema.json"
 
 
+_SPLATSTAGE_PLATE_FOREGROUND_TOKEN_PATTERN = re.compile(
+    r"\b(?:person|people|human|man|men|woman|women|girl|boy|child|children|"
+    r"face|body|silhouette|crowd|performer|presenter|dancer|singer)\b",
+    re.IGNORECASE,
+)
+
+
 def _splatstage_blueprint_errors(value: Any, schema: dict[str, Any]) -> list[str]:
     try:
         from jsonschema import Draft202012Validator
@@ -15500,6 +16672,16 @@ def _splatstage_blueprint_errors(value: Any, schema: dict[str, Any]) -> list[str
                 f"$.{section}.positive_prompt: use affirmative visual language only; "
                 f"put exclusions in $.{section}.negative_prompt"
             )
+        if isinstance(positive, str) and section in {"background", "fx"}:
+            foreground_match = _SPLATSTAGE_PLATE_FOREGROUND_TOKEN_PATTERN.search(
+                positive
+            )
+            if foreground_match is not None:
+                errors.append(
+                    f"$.{section}.positive_prompt: people-free plate required; remove foreground "
+                    f"person token {foreground_match.group(0)!r} and describe only the environment "
+                    "or abstract effect"
+                )
     for section, field_name in (
         ("", "creative_summary"),
         ("music", "ace_tags"),
@@ -15600,6 +16782,162 @@ def _normalize_splatstage_blueprint_identity(
     }
 
 
+_SPLATSTAGE_ASPECT_PATTERN = re.compile(
+    r"^\s*(?P<width>(?:\d+(?:\.\d*)?|\.\d+))\s*"
+    r"(?P<separator>:|/|x|×|by)\s*"
+    r"(?P<height>(?:\d+(?:\.\d*)?|\.\d+))\s*"
+    r"(?:\([^()\r\n]{1,80}\))?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_splatstage_duration_seconds(value: Any) -> float:
+    """Return one positive finite planning duration without imposing a preset cap."""
+
+    if isinstance(value, bool):
+        raise ValueError("SplatStage duration_seconds must be a positive finite number.")
+    try:
+        duration = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "SplatStage duration_seconds must be a positive finite number."
+        ) from exc
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError("SplatStage duration_seconds must be a positive finite number.")
+    return duration
+
+
+def _normalize_splatstage_aspect_ratio(value: Any) -> str:
+    """Canonicalize a positive W:H ratio or WxH pixel-dimension expression."""
+
+    text = str(value or "").strip()
+    match = _SPLATSTAGE_ASPECT_PATTERN.fullmatch(text)
+    if match is None:
+        raise ValueError(
+            "SplatStage aspect_ratio must be a positive W:H ratio or WxH resolution "
+            "such as 9:16 or 1920x1080."
+        )
+    try:
+        width = Decimal(match.group("width"))
+        height = Decimal(match.group("height"))
+    except InvalidOperation as exc:
+        raise ValueError(
+            "SplatStage aspect_ratio must be a positive W:H ratio or WxH resolution "
+            "such as 9:16 or 1920x1080."
+        ) from exc
+    if not width.is_finite() or not height.is_finite() or width <= 0 or height <= 0:
+        raise ValueError(
+            "SplatStage aspect_ratio must use two positive finite dimensions."
+        )
+
+    separator = match.group("separator").casefold()
+    if separator in {"x", "×", "by"}:
+        width_integral = width == width.to_integral_value()
+        height_integral = height == height.to_integral_value()
+        if width_integral and height_integral:
+            width_int = int(width)
+            height_int = int(height)
+            common = math.gcd(width_int, height_int)
+            return f"{width_int // common}:{height_int // common}"
+
+    def component(number: Decimal) -> str:
+        normalized = format(number.normalize(), "f")
+        if "." in normalized:
+            normalized = normalized.rstrip("0").rstrip(".")
+        return normalized
+
+    return f"{component(width)}:{component(height)}"
+
+
+_SPLATSTAGE_PRODUCTION_MODE_CHOICES = (
+    "Source passthrough",
+    "Joint video-safe plan",
+    "Audition and select",
+)
+
+
+_SPLATSTAGE_EXPLICIT_GENRE_AUTHORITY_INSTRUCTION = (
+    "Music-genre authority: If the creative brief explicitly requests a soundtrack genre or "
+    "subgenre, treat that request as an immutable, highest-priority music constraint. Visual "
+    "subject matter, setting, lighting, wardrobe, motion, energy, and words such as neon, club, "
+    "nightclub, dance, or party may shape the visuals but must not change, broaden, hybridize, or "
+    "override the requested genre. Juxtaposing a genre against a visual setting means audiovisual "
+    "contrast, not musical fusion. Start ace_tags with the requested genre or subgenre, followed by "
+    "genre-native instrumentation, groove, vocal character, arrangement, and production texture. "
+    "When a different genre is explicit, do not introduce EDM, dance-pop, electronic-club, "
+    "four-on-the-floor, synth-bass, riser, build, or drop signifiers unless the brief explicitly "
+    "requests those signifiers or asks for a fusion, hybrid, crossover, or remix. These are planning "
+    "rules; do not copy prohibition wording into ace_tags or lyrics. Lyrics may reference the visual "
+    "setting as imagery, but must not introduce an incompatible drop, dance break, build, or other "
+    "music-production directive unless the brief requests it."
+)
+
+
+def _normalize_splatstage_production_mode(value: Any) -> str:
+    """Return the stable internal name for the song-production strategy."""
+
+    normalized = re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
+    aliases = {
+        "": "source_passthrough",
+        "default": "source_passthrough",
+        "source": "source_passthrough",
+        "source_passthrough": "source_passthrough",
+        "joint": "joint_video_safe_plan",
+        "joint_video_safe": "joint_video_safe_plan",
+        "joint_video_safe_plan": "joint_video_safe_plan",
+        "video_safe": "joint_video_safe_plan",
+        "audition": "audition_and_select",
+        "audition_select": "audition_and_select",
+        "audition_and_select": "audition_and_select",
+    }
+    if normalized not in aliases:
+        raise ValueError(
+            "SplatStage production_mode must be Source passthrough, "
+            "Joint video-safe plan, or Audition and select."
+        )
+    return aliases[normalized]
+
+
+def _splatstage_music_planning_instruction(production_mode: str) -> str:
+    """Compile an ACE-native song brief without post-generation rewrites."""
+
+    mode = _normalize_splatstage_production_mode(production_mode)
+    shared = (
+        "Choose bpm, key, and time_signature as dedicated metadata, then write ace_tags and lyrics "
+        "as one naturally correlated ACE-Step plan. Do not repeat a numeric BPM, key name, meter, "
+        "chord symbols, Roman-numeral progression, or music-theory lecture in ace_tags; the dedicated "
+        "fields are the only authority for those values. Keep ace_tags in ordinary caption language "
+        "covering genre, instrumentation, vocal character, arrangement, mood, and production texture. "
+        "Write complete singable phrases, normally 6 to 10 syllables per sung line, and preserve room "
+        "for instrumental breathing."
+    )
+    if mode == "source_passthrough":
+        return (
+            f"{shared} Source passthrough mode is active: author one internally coherent song bundle "
+            "and expect every music field to reach ACE-Step unchanged. Do not rely on a downstream "
+            "router to repair tempo, harmony, caption, or lyrics."
+        )
+    if mode == "joint_video_safe_plan":
+        return (
+            f"{shared} Joint video-safe plan mode is active: design the bundle this way from the outset, "
+            "rather than rewriting it later. Use one stable perceived pulse with no double-time drum "
+            "illusion, restrained and even transient density, a stable tonal center without abrupt "
+            "major/minor or remote-key changes, and complete vocal phrases separated by instrumental "
+            "space. Create section lift through melody, register, harmony, texture, or dynamics instead "
+            "of denser percussion. These are creative planning constraints, not literal text to copy "
+            "into ace_tags."
+        )
+    return (
+        f"{shared} Audition and select mode is active: author one coherent source contract that can be "
+        "rendered with several independent song seeds. Preserve enough natural variation for candidate "
+        "auditioning, while keeping one stable perceived pulse, moderate and even transient density, a "
+        "stable tonal family without abrupt modulation, complete vocal phrases, and instrumental breathing "
+        "space. Avoid contradictory metadata and overcrowded lyrics. A downstream waveform "
+        "quality gate will select and lock the safest actual excerpt; never claim that requested metadata "
+        "guarantees the rendered tempo or tonality."
+    )
+
+
 def _splatstage_blueprint_prompt(
     user_prompt: str,
     root_seed: int,
@@ -15607,9 +16945,24 @@ def _splatstage_blueprint_prompt(
     *,
     duration_seconds: float,
     aspect_ratio: str,
+    production_mode: str = "Source passthrough",
+    visual_context: str = "",
 ) -> str:
+    duration = _normalize_splatstage_duration_seconds(duration_seconds)
+    normalized_aspect_ratio = _normalize_splatstage_aspect_ratio(aspect_ratio)
+    normalized_production_mode = _normalize_splatstage_production_mode(production_mode)
+    music_planning_instruction = _splatstage_music_planning_instruction(
+        normalized_production_mode
+    )
     compact_schema = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
-    excerpt_label = f"{float(duration_seconds):g}-second"
+    duration_label = f"{duration:.12g}"
+    excerpt_label = f"{duration_label}-second"
+    cleaned_visual_context = _clean_visual_description(visual_context)
+    visual_context_block = (
+        f"\nAvailable image-derived visual context:\n{cleaned_visual_context}\n"
+        if cleaned_visual_context
+        else ""
+    )
     return f"""You are the creative director for a fully automatic SplatStage music-video run.
 Return exactly one JSON object and nothing else. It must validate against the JSON Schema below.
 The two payload identity fields are exact and separate: use "schema":"splatstage.show_blueprint" and
@@ -15617,8 +16970,15 @@ The two payload identity fields are exact and separate: use "schema":"splatstage
 
 Creative brief:
 {user_prompt}
+{visual_context_block}
+When Context Hub image pixels are attached, inspect them and use their visible subject, wardrobe, palette, environment,
+and mood as creative evidence for the production concept, lyrical imagery, performer, background, and effects. Do not
+contradict the visible image in the visual lanes merely to satisfy a generic genre convention. Image grounding informs
+the coherent production concept; it does not require every visible object to be restated in lyrics.
 
-Production facts are fixed and are context only: duration {duration_seconds:.3f} seconds, aspect ratio {aspect_ratio},
+{_SPLATSTAGE_EXPLICIT_GENRE_AUTHORITY_INSTRUCTION}
+
+Production facts for this run are context only: duration {duration_label} seconds, aspect ratio {normalized_aspect_ratio},
 two separately generated performer clips, two people-free background clips, and two people-free FX plates. The JSON still
 contains exactly one performer object, one background object, and one FX object—never arrays or clip-specific lists. The
 workflow derives both clip variants from each single creative lane definition. Do not put technical production
@@ -15632,17 +16992,23 @@ particles on black" and negative_prompt "text, words, letters, logos".
 
 Interpret a generic pop-music request as a compact English 90-second vocal song with original lyrics. An explicit
 instrumental request overrides that default and must use vocal_mode "instrumental" with lyrics "[Instrumental]".
+Music production strategy: {normalized_production_mode}. {music_planning_instruction}
 An explicit language request overrides English. Make the performer prompt describe one visible primary person with
 useful full-body or medium-full motion. The performer segmentation_prompt is a SAM3 object-category bundle, not a
 sentence: write 1 to 6 short comma-separated noun phrases. Put the primary performer first, followed by every visibly
 present silhouette-extending costume item, worn headwear, handheld instrument, and attached prop described in the
 performer prompt. For example: "cyberpunk mariachi musician, black charro suit, wide-brimmed mariachi hat, glowing
-electric guitar". Omit categories that are not visibly present. The background prompt must contain no person, crowd, performer, dancer,
-singer, face, body, or human subject. The FX positive prompt must affirmatively describe isolated abstract light or
+electric guitar". Omit categories that are not visibly present. Background and FX positive prompts must contain none
+of these foreground-person tokens: person, people, human, man, men, woman, women, girl, boy, child, children, face,
+body, silhouette, crowd, performer, presenter, dancer, or singer. The FX positive prompt must affirmatively describe isolated abstract light or
 particle effects on a pure black backing. Put people, faces, logos, typography, letters, words, and symbols in the FX
 negative prompt. The final video uses a {excerpt_label} excerpt, but ACE-Step
-generates a complete 90-second source song first. For vocal music, provide enough lyrics for that full source song,
-normally 16 to 36 non-empty lines organized with section labels such as [Verse], [Chorus], and [Bridge].
+generates a complete 90-second source song first. For vocal music, target 10 to 14 sung lines for that full source
+song; bracketed section labels do not count. Use one short singable clause and normally 6 to 10 syllables per line,
+about two bars per sung line. Use at most four sung lines in a Verse or Chorus and at most two in a Pre-Chorus,
+Bridge, or Outro. Use ACE bracketed section labels such as [Verse] and [Chorus], never parenthesized headings.
+Repeat the Chorus wording verbatim. Reserve explicit [Instrumental] intro, interlude, or outro
+space so the singer does not have to rush continuously through the whole 90 seconds.
 
 JSON Schema:
 {compact_schema}"""
@@ -15650,6 +17016,13 @@ JSON Schema:
 
 class DiffusionGemmaSplatStagePlanner:
     """Strict creative planner for SplatStage Auto Director."""
+
+    DESCRIPTION = (
+        "Builds a strict SplatStage creative blueprint. Duration and aspect ratio are "
+        "planning context only; downstream generators remain responsible for their own "
+        "supported clocks and raster dimensions. The production strategy can preserve one "
+        "source plan, author a joint video-safe plan, or prepare a multi-candidate audition."
+    )
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -15668,9 +17041,21 @@ class DiffusionGemmaSplatStagePlanner:
                 ),
                 "duration_seconds": (
                     "FLOAT",
-                    {"default": 20.0, "min": 10.0, "max": 20.0, "step": 10.0},
+                    {
+                        "default": 20.0,
+                        "min": 0.01,
+                        "step": 0.01,
+                        "tooltip": "Any positive finite planning duration. This node does not impose an upper preset; the downstream audio/video generator may still have its own limit.",
+                    },
                 ),
-                "aspect_ratio": (["16:9"], {"default": "16:9"}),
+                "aspect_ratio": (
+                    "STRING",
+                    {
+                        "default": "16:9",
+                        "multiline": False,
+                        "tooltip": "Creative framing context only. Enter any positive W:H ratio or WxH resolution, for example 9:16, 1:1, or 1920x1080. Downstream width and height remain authoritative.",
+                    },
+                ),
                 "temperature": (
                     "FLOAT",
                     {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05},
@@ -15678,6 +17063,13 @@ class DiffusionGemmaSplatStagePlanner:
                 "max_new_tokens": (
                     "INT",
                     {"default": 2048, "min": 768, "max": 3072, "step": 128},
+                ),
+                "production_mode": (
+                    list(_SPLATSTAGE_PRODUCTION_MODE_CHOICES),
+                    {
+                        "default": "Source passthrough",
+                        "tooltip": "Source passthrough sends one coherent song plan unchanged. Joint video-safe plan reduces transient, tempo, tonal, and lyric pressure before ACE-Step composes. Audition and select prepares one contract for several song seeds and a decoded-waveform quality gate.",
+                    },
                 ),
             },
             "hidden": {
@@ -15700,17 +17092,18 @@ class DiffusionGemmaSplatStagePlanner:
         aspect_ratio: str,
         temperature: float,
         max_new_tokens: int,
+        production_mode: str = "Source passthrough",
         unique_id: str | None = None,
     ):
         if not isinstance(model_config, RuntimeConfig):
             raise TypeError("model_config must come from DiffusionGemma Model Loader.")
         if not isinstance(gemma_context, GemmaContext):
             raise TypeError("gemma_context must come from DiffusionGemma Context Hub.")
-        supported_durations = {10.0, 20.0}
-        if float(duration_seconds) not in supported_durations or str(aspect_ratio) != "16:9":
-            raise ValueError(
-                "SplatStage planning supports fixed 10- or 20-second 16:9 productions."
-            )
+        normalized_duration = _normalize_splatstage_duration_seconds(duration_seconds)
+        normalized_aspect_ratio = _normalize_splatstage_aspect_ratio(aspect_ratio)
+        normalized_production_mode = _normalize_splatstage_production_mode(
+            production_mode
+        )
         user_prompt = " ".join(str(gemma_context.user_prompt or "").split())
         if not user_prompt:
             raise ValueError("SplatStage Planner requires a non-empty creative prompt.")
@@ -15723,6 +17116,15 @@ class DiffusionGemmaSplatStagePlanner:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         runtime_config = _runtime_config_with_temperature(model_config, float(temperature))
         node_id = str(unique_id) if unique_id is not None else None
+        backend_media_context = (
+            _media_context_from_gemma_context(gemma_context)
+            if _runtime_supports_pixels(runtime_config)
+            else None
+        )
+        visual_context = _clean_visual_description(
+            gemma_context.visual_description
+            or str(gemma_context.media_metadata.get("visual_description", ""))
+        )
 
         try:
             try:
@@ -15739,10 +17141,12 @@ class DiffusionGemmaSplatStagePlanner:
                     user_prompt,
                     int(root_seed),
                     schema,
-                    duration_seconds=float(duration_seconds),
-                    aspect_ratio=str(aspect_ratio),
+                    duration_seconds=normalized_duration,
+                    aspect_ratio=normalized_aspect_ratio,
+                    production_mode=normalized_production_mode,
+                    visual_context=visual_context,
                 ),
-                None,
+                backend_media_context,
                 int(max_new_tokens),
                 node_id=node_id,
             )
@@ -15755,7 +17159,16 @@ class DiffusionGemmaSplatStagePlanner:
                 selection_index=int(root_seed),
             )
             errors = _splatstage_blueprint_errors(parsed, schema)
-            raw_record: dict[str, Any] = {"initial": initial_raw}
+            raw_record: dict[str, Any] = {
+                "production_context": {
+                    "duration_seconds": normalized_duration,
+                    "aspect_ratio": normalized_aspect_ratio,
+                    "production_mode": normalized_production_mode,
+                    "pixels_sent_to_backend": bool(backend_media_context),
+                    "visual_context_present": bool(visual_context),
+                },
+                "initial": initial_raw,
+            }
             if initial_identity_normalization:
                 raw_record["initial_identity_normalization"] = (
                     initial_identity_normalization
@@ -15763,17 +17176,39 @@ class DiffusionGemmaSplatStagePlanner:
             if initial_normalization:
                 raw_record["initial_lane_normalization"] = initial_normalization
             if errors:
-                repair_prompt = (
-                    "Repair the following candidate so it validates. Return only the corrected JSON object. "
-                    "Do not add fields and do not explain. performer, background, and fx must each be "
-                    "one JSON object, never arrays; choose one coherent option if the candidate contains alternatives.\n\n"
-                    "Set the identity fields exactly to schema=\"splatstage.show_blueprint\" and version=1; "
-                    "do not use the schema document ID splatstage.show_blueprint@1 as the schema value.\n\n"
-                    "Validation errors:\n- "
-                    + "\n- ".join(errors)
-                    + "\n\nCandidate:\n"
-                    + (json.dumps(parsed, ensure_ascii=False) if parsed is not None else initial_raw)
-                )
+                if parsed is None:
+                    raw_record["repair_strategy"] = (
+                        "full_task_retry_after_unparseable_response"
+                    )
+                    repair_prompt = (
+                        "The previous answer had no parseable JSON object. Start over and complete "
+                        "the full task below; return exactly one schema-valid JSON object and nothing "
+                        "else.\n\n"
+                        + _splatstage_blueprint_prompt(
+                            user_prompt,
+                            int(root_seed),
+                            schema,
+                            duration_seconds=normalized_duration,
+                            aspect_ratio=normalized_aspect_ratio,
+                            production_mode=normalized_production_mode,
+                            visual_context=visual_context,
+                        )
+                    )
+                else:
+                    repair_prompt = (
+                        "Repair the following candidate so it validates. Return only the corrected JSON object. "
+                        "Do not add fields and do not explain. performer, background, and fx must each be "
+                        "one JSON object, never arrays; choose one coherent option if the candidate contains alternatives.\n\n"
+                        "Repair JSON quoting, escapes, and delimiters without paraphrasing, respelling, truncating, "
+                        "or otherwise changing any lyric line unless a validation error explicitly names music.lyrics. "
+                        "Preserve every readable lyric character and word exactly.\n\n"
+                        "Set the identity fields exactly to schema=\"splatstage.show_blueprint\" and version=1; "
+                        "do not use the schema document ID splatstage.show_blueprint@1 as the schema value.\n\n"
+                        "Validation errors:\n- "
+                        + "\n- ".join(errors)
+                        + "\n\nCandidate:\n"
+                        + json.dumps(parsed, ensure_ascii=False)
+                    )
                 repair_seed = (int(root_seed) + 1) & 0x7FFF_FFFF_FFFF_FFFF
                 try:
                     import torch
@@ -15786,7 +17221,7 @@ class DiffusionGemmaSplatStagePlanner:
                 repaired_raw = _run_backend(
                     runtime_config,
                     repair_prompt,
-                    None,
+                    backend_media_context,
                     int(max_new_tokens),
                     node_id=node_id,
                 )
@@ -16020,6 +17455,8 @@ Use the exact payload identity \"schema\":\"splatstage.efficient_show_blueprint\
 Creative brief:
 {user_prompt}
 
+{_SPLATSTAGE_EXPLICIT_GENRE_AUTHORITY_INSTRUCTION}
+
 The production creates one complete 90-second song, three separate five-second performer videos,
 two separate five-second people-free background videos, and one still-image abstract FX source.
 Describe one canonical performer identity, then provide exactly three affirmative shot/action/camera
@@ -16044,14 +17481,21 @@ viewport, or screenshot in the positive prompt. SplatStage adds a locked TouchDe
 finished-artwork style spine after planning. Put people, faces, typography, letters, words, logos,
 watermarks, symbols, UI, HUD, labels, and signage in the FX negative prompt.
 
-Interpret a generic pop request as an English vocal song with an original hook and 16 to 36 non-empty
-lyric lines organized with labels such as [Verse], [Chorus], and [Bridge]. Explicit instrumental or
-language requests override that default. Do not include model names, node IDs, dimensions, frame
+Interpret a generic pop request as an English vocal song with an original hook and 10 to 14 sung lyric
+lines for the full 90-second song. Bracketed section labels do not count. Use one short clause and normally
+6 to 10 syllables per line. Use ACE bracketed section labels such as [Verse] and [Chorus], never parenthesized
+headings; repeat the Chorus verbatim and reserve explicit [Instrumental] breathing space.
+Choose bpm, key, and time_signature first; make ace_tags and lyrics consistent with them, use one stable
+tonal center and simple diatonic four-bar phrase loops, and avoid arbitrary modulation. Explicit instrumental
+or language requests override that default. Do not include model names, node IDs, dimensions, frame
 counts, samplers, steps, paths, output prefixes, or other technical workflow instructions. The root
 seed {int(root_seed)} is creative entropy only and must not appear in the JSON.
 
 JSON Schema:
 {compact_schema}"""
+
+
+_SPLATSTAGE_EFFICIENT_PLANNER_PROMPT_VERSION = 3
 
 
 def _splatstage_efficient_cache_path(user_prompt: str, root_seed: int) -> Path:
@@ -16065,7 +17509,7 @@ def _splatstage_efficient_cache_path(user_prompt: str, root_seed: int) -> Path:
                 "version": 1,
                 "user_prompt": " ".join(str(user_prompt).split()),
                 "root_seed": int(root_seed),
-                "planner_prompt_version": 2,
+                "planner_prompt_version": _SPLATSTAGE_EFFICIENT_PLANNER_PROMPT_VERSION,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -16294,6 +17738,14 @@ class DiffusionGemmaJSONSplitter:
                         "tooltip": "Aspect ratio used by resolution_width/resolution_height. Auto matches an attached LTX first frame, uses the Ideogram target ratio, or defaults unconditioned LTX to 16:9. Select a ratio here to override it explicitly.",
                     },
                 ),
+                "resolution_aspect_ratio_override": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "forceInput": True,
+                        "tooltip": "Optional canonical W:H ratio supplied by a project-level contract. When connected and non-empty, it overrides the local aspect widget without shifting legacy widget values.",
+                    },
+                ),
             },
         }
 
@@ -16345,6 +17797,7 @@ class DiffusionGemmaJSONSplitter:
         resolution_megapixels: float = 2.0,
         resolution_multiple: int = 8,
         resolution_aspect_ratio: str = RESOLUTION_SELECTOR_AUTO,
+        resolution_aspect_ratio_override: str = "",
     ):
         split_start = time.perf_counter()
         context = gemma_context if isinstance(gemma_context, GemmaContext) else _gemma_context_from_media(fallback_prompt)
@@ -16387,12 +17840,29 @@ class DiffusionGemmaJSONSplitter:
         candidate_ltx_prompt = ltx_prompt
         candidate_negative_prompt = negative_prompt
         target_dict = _target_profile_config_to_dict(target)
+        project_aspect_override = str(resolution_aspect_ratio_override or "").strip()
+        requested_resolution_aspect_ratio = (
+            project_aspect_override or resolution_aspect_ratio
+        )
         aspect_ratio, resolution_aspect_ratio_source = _splitter_resolution_aspect_ratio(
-            resolution_aspect_ratio,
+            requested_resolution_aspect_ratio,
             context,
             target_dict,
             packet_aspect_ratio,
         )
+        if project_aspect_override:
+            match = re.fullmatch(r"\s*(\d+)\s*:\s*(\d+)\s*", project_aspect_override)
+            normalized_override = (
+                f"{int(match.group(1))}:{int(match.group(2))}" if match else ""
+            )
+            if normalized_override not in RESOLUTION_SELECTOR_RATIOS:
+                raise ValueError(
+                    "resolution_aspect_ratio_override must be one of the supported canonical W:H ratios: "
+                    + ", ".join(RESOLUTION_SELECTOR_RATIOS)
+                    + "."
+                )
+            aspect_ratio = normalized_override
+            resolution_aspect_ratio_source = "project_master_contract"
         resolution_selector_preset = _resolution_selector_preset(aspect_ratio)
         resolution_width, resolution_height = _resolution_selector_dimensions(
             aspect_ratio,
@@ -16425,7 +17895,7 @@ class DiffusionGemmaJSONSplitter:
                 "resolution_megapixels": max(0.1, min(16.0, _safe_float(resolution_megapixels, 2.0))),
                 "resolution_multiple": int(max(8, min(128, _safe_float(resolution_multiple, 8)))),
                 "resolution_aspect_ratio_requested": str(
-                    resolution_aspect_ratio or RESOLUTION_SELECTOR_AUTO
+                    requested_resolution_aspect_ratio or RESOLUTION_SELECTOR_AUTO
                 ),
                 "resolution_aspect_ratio_source": resolution_aspect_ratio_source,
                 "candidate_prompt_diagnostic_only": True,
@@ -16481,6 +17951,13 @@ _LTX25_REASON_MESSAGES = {
     "ltx_viewpoint_missing": "Each LTX-2.5 shot needs a viewpoint relative to the subject, such as eye-level front view, low-angle side view, or overhead.",
     "ltx_shot_count_exceeds_duration_budget": "The prompt asks for more shots than fit the selected duration. Remove cuts or increase duration.",
     "ltx_camera_complexity_exceeds_duration_budget": "An older cached LTX validation packet applied the retired numeric camera-move limit. Refresh the Director prompt; compatible motion phases inside one continuous path are now advisory.",
+    "ltx_stable_camera_orbit_or_rotation": "Stable / base-model camera mode rejects orbit, circular-arc, roll, rotation, spin, and camera-swirl language. Use a locked/stabilized view or one restrained single-axis move, or explicitly select Advanced / controlled camera when the workflow has suitable motion control or a camera LoRA.",
+    "ltx_stable_camera_sweeping_or_whip_motion": "Stable / base-model camera mode rejects sweeping and whip camera movement. Replace it with a locked/stabilized view or a short gentle push, pull, pan, tilt, or lateral track.",
+    "ltx_stable_camera_dolly_zoom": "Stable / base-model camera mode rejects dolly-zoom/vertigo movement. Use a simple push or pull, or select Advanced / controlled camera with suitable support.",
+    "ltx_stable_camera_shake_or_handheld_pursuit": "Stable / base-model camera mode rejects camera shake and handheld pursuit. Use stable framing or a restrained stabilized track.",
+    "ltx_stable_camera_compound_or_reversal": "Stable / base-model camera mode allows at most one restrained single-axis camera move and rejects compound, multi-axis, or reversing paths.",
+    "ltx_stable_camera_pronounced_parallax": "Stable / base-model camera mode rejects pronounced, layered, or dizzying parallax. Preserve readable geometry with stable framing and only minimal natural depth change.",
+    "ltx_stable_camera_sustained_travel": "Stable long-horizon mode must fill time with subject, prop, lighting, atmospheric, environmental, and sound evolution—not sustained camera travel.",
     "ltx_action_density_exceeds_duration_budget": "The prompt contains too many major action beats for the selected duration.",
     "ltx_audio_density_exceeds_duration_budget": "The prompt contains too many independent sound layers for the selected duration.",
     "ltx_speech_exceeds_duration_budget": "The quoted speech is too long to be spoken clearly within the selected duration.",
@@ -16624,6 +18101,8 @@ class DiffusionGemmaBranchGenerationGate:
             # and unrelated comparison branches continue normally.
             status = str(exc)
             status += (
+                " This branch produced no media output even if ComfyUI reports the "
+                "overall queue as completed."
                 " If this unchanged branch should retry, select refresh once on "
                 "its CoT Generator, queue it, then return the setting to reuse."
             )

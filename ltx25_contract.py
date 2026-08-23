@@ -18,6 +18,17 @@ LTX25_GENERATION_MODES = (
     "image_to_video",
     "first_last_frame",
 )
+LTX25_LONG_HORIZON_SCHEMA = "dg-ltx25-long-horizon/1"
+LTX25_LONG_HORIZON_MODES = (
+    "off",
+    "auto",
+    "on",
+)
+LTX25_CAMERA_CAPABILITIES = (
+    "stable",
+    "advanced",
+)
+LTX25_LONG_HORIZON_AUTO_THRESHOLD_SECONDS = 20.0
 
 _MODE_ALIASES = {
     "auto": "auto",
@@ -158,7 +169,7 @@ _EDITORIAL_SHOT_CATEGORY_RE = re.compile(
     re.IGNORECASE,
 )
 _CAMERA_MOTION_ITEM_PATTERN = (
-    r"(?:tracking\s+shot|whip[- ]pan(?:s|ned|ning)?|"
+    r"(?:tracking\s+(?:shot|arc)|whip[- ]pan(?:s|ned|ning)?|"
     r"push(?:es|ed|ing)?(?:[- ]in)?|pull(?:s|ed|ing)?(?:[- ]back)?|"
     r"mov(?:e|es|ed|ing)|"
     r"doll(?:y|ies|ied|ying)(?:[- ]?(?:in|out|forward|back(?:ward)?))?|"
@@ -169,6 +180,7 @@ _CAMERA_MOTION_ITEM_PATTERN = (
     r"ris(?:e|es|ing)|rose|descend(?:s|ed|ing)?|"
     r"arc(?:s|ed|ing)?|orbit(?:s|ed|ing)?|circl(?:e|es|ed|ing)|"
     r"zoom(?:s|ed|ing)?|roll(?:s|ed|ing)?|rotat(?:e|es|ed|ing)|"
+    r"spin(?:s|ning)?|spun|swirl(?:s|ed|ing)?|"
     r"shak(?:e|es|ing)|shook)"
 )
 _CAMERA_MOTION_CANDIDATE_RE = re.compile(
@@ -182,6 +194,9 @@ _CAMERA_MOTION_MODIFIER_PATTERN = (
     r"steady|steadily|subtle|subtly|brief|briefly|seamless|seamlessly|slight|slightly|"
     r"controlled|deliberate|deliberately|continuous|cinematic)"
 )
+_NEGATED_CAMERA_EXTRA_MODIFIER_PATTERN = (
+    r"(?:circular|dramatic|sweeping|swirling|dizzying|layered|pronounced)"
+)
 _NEGATED_CAMERA_ITEM_PATTERN = (
     rf"(?:(?:a|an|the|any)\s+)?"
     rf"(?:camera\s+)?"
@@ -189,10 +204,10 @@ _NEGATED_CAMERA_ITEM_PATTERN = (
     rf"execut(?:e|es|ed|ing)|allow(?:s|ed|ing)?|permit(?:s|ted|ting)?|"
     rf"let(?:s|ting)?)\s+)?"
     rf"(?:(?:a|an|the|any)\s+)?"
-    rf"(?:{_CAMERA_MOTION_MODIFIER_PATTERN}\s+)*"
+    rf"(?:(?:{_CAMERA_MOTION_MODIFIER_PATTERN}|{_NEGATED_CAMERA_EXTRA_MODIFIER_PATTERN})\s+)*"
     rf"(?:camera\s+)?"
     rf"(?:(?:to|from)\s+)?"
-    rf"(?:{_CAMERA_MOTION_MODIFIER_PATTERN}\s+)*"
+    rf"(?:(?:{_CAMERA_MOTION_MODIFIER_PATTERN}|{_NEGATED_CAMERA_EXTRA_MODIFIER_PATTERN})\s+)*"
     rf"{_CAMERA_MOTION_ITEM_PATTERN}(?:\s+(?:shot|move|movement))?"
 )
 _NEGATED_CAMERA_SEQUENCE_RE = re.compile(
@@ -330,6 +345,117 @@ def normalize_ltx25_generation_mode(value: Any) -> str:
     return _MODE_ALIASES.get(text, "auto")
 
 
+def normalize_ltx25_long_horizon_mode(value: Any) -> str:
+    """Normalize UI labels and serialized values without enabling by accident."""
+
+    text = str(value or "off").strip().lower()
+    text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+    if text.startswith("auto"):
+        return "auto"
+    if text in {"on", "enabled", "enable", "true", "force", "forced"}:
+        return "on"
+    return "off"
+
+
+def normalize_ltx25_camera_capability(value: Any) -> str:
+    """Normalize the user-facing camera capability without opting in silently."""
+
+    text = str(value or "stable").strip().lower()
+    text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+    if text.startswith("advanced") or text in {
+        "controlled",
+        "camera_control",
+        "lora",
+        "motion_control",
+    }:
+        return "advanced"
+    return "stable"
+
+
+def _positive_duration_seconds(value: Any) -> float:
+    try:
+        duration = float(value)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return duration if math.isfinite(duration) and duration > 0 else 5.0
+
+
+def ltx25_long_horizon_plan(mode: Any, duration_seconds: Any) -> dict[str, Any]:
+    """Resolve the experimental long-horizon policy into host-owned pacing data.
+
+    The four windows are phases inside one continuous take, never a request for
+    four shots or chapters.  Keeping the schedule host-owned avoids expanding
+    the model's JSON output with a second plan that can truncate the packet.
+    """
+
+    requested_mode = normalize_ltx25_long_horizon_mode(mode)
+    duration = _positive_duration_seconds(duration_seconds)
+    if requested_mode == "on":
+        active = True
+        activation_reason = "forced_on"
+    elif requested_mode == "auto" and duration > LTX25_LONG_HORIZON_AUTO_THRESHOLD_SECONDS:
+        active = True
+        activation_reason = "auto_duration_above_20_seconds"
+    elif requested_mode == "auto":
+        active = False
+        activation_reason = "auto_duration_at_or_below_20_seconds"
+    else:
+        active = False
+        activation_reason = "disabled"
+
+    phases: list[dict[str, Any]] = []
+    if active:
+        boundaries = [
+            0.0,
+            round(duration * 0.07, 3),
+            round(duration * 0.20, 3),
+            round(duration * 0.87, 3),
+            round(duration, 3),
+        ]
+        definitions = (
+            (
+                "establish",
+                "Briefly preserve the opening state and introduce only continuous micro-motion.",
+            ),
+            (
+                "commit",
+                "Commit smoothly to the single dominant subject-and-camera trajectory.",
+            ),
+            (
+                "sustain_reveal",
+                "Sustain that trajectory through most of the clip, revealing rather than replacing scene content.",
+            ),
+            (
+                "settle_hold",
+                "Decelerate into the observable terminal composition and hold it long enough to read.",
+            ),
+        )
+        phases = [
+            {
+                "name": name,
+                "start_seconds": boundaries[index],
+                "end_seconds": boundaries[index + 1],
+                "purpose": purpose,
+            }
+            for index, (name, purpose) in enumerate(definitions)
+        ]
+
+    return {
+        "schema": LTX25_LONG_HORIZON_SCHEMA,
+        "requested_mode": requested_mode,
+        "active": active,
+        "activation_reason": activation_reason,
+        "duration_seconds": round(duration, 3),
+        "experimental_beyond_seconds": LTX25_LONG_HORIZON_AUTO_THRESHOLD_SECONDS,
+        "experimental": bool(active and duration > LTX25_LONG_HORIZON_AUTO_THRESHOLD_SECONDS),
+        "phase_count": len(phases),
+        "phases": phases,
+        "recommended_word_range": [150, 195] if active else [150, 220],
+        "hard_max_words": 200 if active else 240,
+        "recommended_sentence_range": [4, 8] if active else [],
+    }
+
+
 def _truthy(metadata: Mapping[str, Any], key: str) -> bool:
     return metadata.get(key) is True
 
@@ -395,15 +521,16 @@ def resolve_ltx25_generation_mode(
     }
 
 
-def ltx25_complexity_budget(mode: Any, duration_seconds: Any) -> dict[str, Any]:
+def ltx25_complexity_budget(
+    mode: Any,
+    duration_seconds: Any,
+    long_horizon_mode: Any = "off",
+) -> dict[str, Any]:
     normalized_mode = normalize_ltx25_generation_mode(mode)
     if normalized_mode == "auto":
         normalized_mode = "text_to_video"
-    try:
-        duration = float(duration_seconds)
-    except (TypeError, ValueError):
-        duration = 0.0
-    duration = duration if math.isfinite(duration) and duration > 0 else 5.0
+    duration = _positive_duration_seconds(duration_seconds)
+    long_horizon = ltx25_long_horizon_plan(long_horizon_mode, duration)
 
     if normalized_mode in {"image_to_video", "first_last_frame"}:
         max_shots = 1
@@ -411,6 +538,12 @@ def ltx25_complexity_budget(mode: Any, duration_seconds: Any) -> dict[str, Any]:
     else:
         max_shots = 1 if duration < 6.0 else 2 if duration < 10.0 else 3 if duration < 14.0 else 4
         max_cuts = max(0, max_shots - 1)
+    if long_horizon["active"]:
+        # The experimental policy is explicitly a long continuous take in all
+        # LTX generation modes. Its four pacing phases must never be compiled
+        # as a four-shot sequence merely because T2V normally allows cuts.
+        max_shots = 1
+        max_cuts = 0
     # Camera motion is a path-continuity concern, not an official hard count.
     # Keep a duration-scaled advisory so diagnostics can flag unusually dense
     # choreography without preventing generation.
@@ -418,15 +551,24 @@ def ltx25_complexity_budget(mode: Any, duration_seconds: Any) -> dict[str, Any]:
     if normalized_mode not in {"image_to_video", "first_last_frame"}:
         recommended_camera_motion_phases = max(max_shots, recommended_camera_motion_phases)
 
+    max_major_actions = max(1, min(8, int(math.floor(duration / 2.5)) + 1))
+    if long_horizon["active"]:
+        # Long coherent motion benefits from fewer causal obligations, not an
+        # ever-growing event list.  Continuous camera travel and micro-motion
+        # carry the unused time instead.
+        max_major_actions = min(max_major_actions, 4)
+
     return {
         "duration_seconds": round(duration, 3),
         "max_shots": max_shots,
         "max_cuts": max_cuts,
         "recommended_camera_motion_phases": recommended_camera_motion_phases,
-        "max_major_actions": max(1, min(8, int(math.floor(duration / 2.5)) + 1)),
+        "max_major_actions": max_major_actions,
         "max_audio_layers": max(1, min(5, int(math.ceil(duration / 4.0)) + 1)),
         "max_spoken_words": max(4, int(math.floor(duration * 2.4))),
-        "recommended_word_range": [150, 220],
+        "recommended_word_range": list(long_horizon["recommended_word_range"]),
+        "hard_max_words": int(long_horizon["hard_max_words"]),
+        "long_horizon_active": bool(long_horizon["active"]),
     }
 
 
@@ -549,7 +691,11 @@ def _camera_motion_is_equipment(text: str, start: int, end: int, family: str) ->
 
 def _camera_motion_is_intrinsic(text: str, start: int, end: int, family: str) -> bool:
     phrase = text[start:end].casefold()
-    if re.fullmatch(r"(?:whip[- ]pan\w*|push[- ]in|pull[- ]back|dolly[- ](?:in|out)|tracking\s+shot)", phrase):
+    if re.fullmatch(
+        r"(?:whip[- ]pan\w*|push[- ]in|pull[- ]back|dolly[- ](?:in|out)|"
+        r"tracking\s+(?:shot|arc))",
+        phrase,
+    ):
         return True
     prefix = text[max(0, start - 72) : start]
     suffix = text[end : min(len(text), end + 40)]
@@ -906,16 +1052,552 @@ def _analyze_camera_language(text: str, cut_spans: list[tuple[int, int]]) -> dic
     }
 
 
+_STABLE_CAMERA_PARALLAX_RE = re.compile(
+    r"\b(?:pronounced|layered|strong|extreme|dramatic|dizzying|disorienting|"
+    r"aggressive|heavy|intense|rapid)\s+(?:depth\s+)?parallax\b|"
+    r"\b(?:parallax)\b[^.!?;]{0,48}\b(?:pronounced|layered|dizzying|disorienting)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_ORBIT_ROTATION_RE = re.compile(
+    r"\b(?:camera|shot|view|framing)\b\s+(?:(?:then|now|initially|finally)\s+)?"
+    r"(?:begins?|starts?|continues?|slows?|eases?|makes?|performs?|executes?|uses?|"
+    r"takes?|enters?)\b[^.!?;]{0,56}\b(?:circular\s+)?"
+    r"(?:orbit|arc|circle[- ]around|rotation|roll|spin|swirl)\b|"
+    r"\b(?:orbiting|circling|rotating|rolling|spinning|swirling)\s+(?:camera|shot|view|framing)\b|"
+    r"\b(?:camera|shot|view|framing)[- ](?:orbit|arc|rotation|roll|spin|swirl)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_CIRCULAR_TRACKING_ARC_RE = re.compile(
+    r"\bcircular\s+(?:camera\s+)?tracking\s+arc\b|"
+    r"\b(?:camera|shot|view|framing|viewpoint|perspective)\b\s+"
+    r"(?:rotates?|spins?|swivels?)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_PRONOUN_CARRY_RE = re.compile(
+    r"\b(?:camera|shot|view|framing)\b\s+"
+    r"(?:begins?|starts?|remains?|stays?|is|holds?)\s+"
+    r"(?:(?:in|with)\s+(?:(?:a|the)\s+)?)?"
+    r"(?:locked|static|stable|stabilized|fixed|steady)\b"
+    r"(?:\s+(?:camera|shot|view|framing|position))?"
+    r"(?:(?:[.!?]\s*(?:then\s+|near\s+(?:the\s+)?end\s*,?\s*)?)|"
+    r"(?:,\s*(?:but|then|yet)\s+))"
+    r"it\s+(?!(?:does\s+not|doesn['’]?t|never|must\s+not|should\s+not)\b)"
+    r"(?:(?:then|soon|gradually|finally)\s+)?(?:begins?\s+(?:to\s+)?)?"
+    r"(?:orbits?|arcs?|circles?|rolls?|rotates?|spins?|swirls?|"
+    r"slows?\s+its\s+(?:rotation|roll|spin|swirl))\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_PERSISTENT_RISK_RE = re.compile(
+    r"\bcamera\b\s+(?:"
+    r"(?:never\s+stops?|does\s+not\s+stop|doesn['’]?t\s+stop)\s+"
+    r"(?:its\s+)?(?:rotat(?:e|es|ing|ion)|orbit(?:s|ing)?|roll(?:s|ing)?|"
+    r"spin(?:s|ning)?|swirl(?:s|ing)?|sweeping\s+arc)|"
+    r"(?:does\s+not\s+cease|doesn['’]?t\s+cease|never\s+ceases?)\s+to\s+"
+    r"(?:orbit|rotate|roll|spin|swirl)|"
+    r"is\s+never\s+(?:static|locked|fixed|steady)\s+and\s+instead\s+"
+    r"(?:orbits?|rotates?|rolls?|spins?|swirls?)|"
+    r"(?:does\s+not|doesn['’]?t|never)\s+slow\s+(?:its\s+)?"
+    r"(?:sweeping\s+arc|orbit|rotation|roll|spin|swirl)"
+    r")\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_SAME_CLAUSE_PRONOUN_RE = re.compile(
+    r"\bcamera\b\s+(?:(?:does\s+not|doesn['’]?t|never)\s+)?"
+    r"(?:keeps?\s+moving|stop|pause|settle|hold|remain|continue|move|travel|track)\b"
+    r"[^.!?;]{0,28}\b(?:as|while|and|then|but|yet)\s+it\s+"
+    r"(?!(?:does\s+not|doesn['’]?t|never|must\s+not|should\s+not)\b)"
+    r"(?:(?:then|soon|gradually|finally)\s+)?(?:begins?\s+(?:to\s+)?)?"
+    r"(?:orbits?|arcs?|circles?|rolls?|rotates?|spins?|swirls?)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_DOLLY_ZOOM_RE = re.compile(
+    r"\b(?:dolly|dollies|dollied|dollying)\s+zoom\b|"
+    r"\b(?:vertigo|zolly)\s+(?:effect|shot|move)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_HANDHELD_PURSUIT_RE = re.compile(
+    r"\bhandheld\b[^.!?;]{0,80}\b(?:pursuit|chase|chases|chasing|follow|follows|"
+    r"following|track|tracks|tracking|run|runs|running)\b|"
+    r"\b(?:pursuit|chase|chases|chasing)\b[^.!?;]{0,80}\bhandheld\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_COMPOUND_RE = re.compile(
+    r"\b(?:compound|multi[- ]axis|multi[- ]phase|multi[- ]directional|complex)\b"
+    r"[^.!?;]{0,56}\b(?:camera|camera[- ]motion|move|movement|path|trajectory|choreography)\b|"
+    r"\b(?:camera|camera[- ]motion|move|movement|path|trajectory|choreography)\b"
+    r"[^.!?;]{0,56}\b(?:compound|multi[- ]axis|multi[- ]phase|multi[- ]directional)\b|"
+    r"\b(?:camera|view|framing)\b[^.!?;]{0,64}\b(?:reverses?\s+(?:direction|course)|"
+    r"doubles?\s+back|changes?\s+direction|swings?\s+back)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_SWEEP_RE = re.compile(
+    r"\b(?:camera|shot|view|framing)\b\s+(?:(?:then|now|initially|finally)\s+)?"
+    r"(?:begins?|starts?|continues?|makes?|performs?|executes?|uses?|sweeps?|whip[- ]?pans?)\b"
+    r"[^.!?;]{0,56}\b(?:sweeping\s+(?:arc|orbit|move|movement|rotation)|"
+    r"whip[- ]?pan(?:s|ned|ning)?)\b|"
+    r"\b(?:sweeping\s+camera\s+(?:arc|orbit|move|movement|rotation)|"
+    r"whip[- ]?pan(?:s|ned|ning)?)\b",
+    re.IGNORECASE,
+)
+_STABLE_CAMERA_SUSTAINED_TRAVEL_RE = re.compile(
+    r"\b(?:camera|shot|view|framing)\b\s+(?:(?:then|now|initially|finally)\s+)?"
+    r"(?:continues?(?:\s+(?:to|its|the))?|sustains?|travels?|tracks?|moves?|orbits?|arcs?|sweeps?)\b"
+    r"[^.!?;]{0,100}\b(?:through most|for most|throughout|for the duration|"
+    r"for the remainder|all the way through)\b|"
+    r"\b(?:through most|for most|throughout|for the duration|for the remainder)\b"
+    r"[^.!?;]{0,100}\b(?:camera|shot|view|framing)\b\s+"
+    r"(?:continues?(?:\s+(?:to|its|the))?|sustains?|travels?|tracks?|moves?|orbits?|arcs?|sweeps?)\b|"
+    r"\bsustained\s+(?:camera\s+)?(?:travel|movement|motion|path|tracking)\b",
+    re.IGNORECASE,
+)
+
+
+def _stable_camera_risk_span_is_negated(
+    text: str,
+    start: int,
+    end: int,
+    camera_negated_ranges: list[tuple[int, int]],
+) -> bool:
+    """Treat explicit negative constraints as guards, not positive camera cues."""
+
+    if _span_overlaps_any(start, end, camera_negated_ranges):
+        return True
+    sentence_start = _camera_sentence_start(text, start)
+    prefix = text[sentence_start:start]
+    contrast_matches = list(
+        re.finditer(r"\b(?:but|however|instead|yet)\b", prefix, re.IGNORECASE)
+    )
+    if contrast_matches:
+        prefix = prefix[contrast_matches[-1].end() :]
+    negation_matches = list(
+        re.finditer(
+            r"\b(?:no(?!\s+longer\b)|without|never|avoid(?:s|ed|ing)?|"
+            r"do(?:es)?\s+not|do(?:es)?n['’]?t|must\s+not|should\s+not|"
+            r"forbid(?:s|den)?|prohibit(?:s|ed)?)\b",
+            prefix,
+            re.IGNORECASE,
+        )
+    )
+    if negation_matches:
+        scope = prefix[negation_matches[-1].end() :]
+        # "without a locked camera" and "no longer locked" negate a safe
+        # camera state, not the risky move that follows after the comma.
+        state_only = bool(
+            re.match(
+                r"\s*(?:(?:a|an|the)\s+)?(?:locked|static|fixed|stabilized|steady)\s+"
+                r"(?:camera|shot|view|framing)\b",
+                scope,
+                re.IGNORECASE,
+            )
+        )
+        risk_scoped = bool(
+            re.match(
+                r"\s*(?:(?:use|uses|using|author|authors|authoring|perform|performs|"
+                r"performing|make|makes|making|allow|allows|allowing)\s+)?"
+                r"(?:(?:any|a|an|the)\s+)?(?:(?:slow|dramatic|circular|sweeping|"
+                r"swirling|dizzying|layered|pronounced|compound|multi[- ]axis)\s+){0,3}"
+                r"(?:camera\s+)?(?:orbit|arc|circle|rotation|roll|spin|swirl|sweep|"
+                r"whip[- ]?pan|dolly\s+zoom|shake|handheld\s+pursuit|parallax|"
+                r"sustained\s+(?:camera\s+)?(?:travel|motion|movement|path|tracking))\b",
+                scope,
+                re.IGNORECASE,
+            )
+        )
+        if risk_scoped and not state_only:
+            return True
+    tail = text[end : min(len(text), end + 64)]
+    return bool(
+        re.match(
+            r"[^.!?;]{0,32}\b(?:is|are)\s+(?:forbidden|prohibited|excluded|"
+            r"not\s+allowed)\b",
+            tail,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _stable_camera_regex_matches(
+    text: str,
+    pattern: re.Pattern[str],
+    camera_negated_ranges: list[tuple[int, int]],
+) -> list[dict[str, Any]]:
+    matches: list[dict[str, Any]] = []
+    for match in pattern.finditer(text):
+        if _stable_camera_risk_span_is_negated(
+            text,
+            match.start(),
+            match.end(),
+            camera_negated_ranges,
+        ):
+            continue
+        matches.append(
+            {
+                "text": match.group(0),
+                "span": [match.start(), match.end()],
+            }
+        )
+    return matches
+
+
+def _stable_camera_motion_has_intervening_subject_role(text: str, start: int) -> bool:
+    """Reject camera ownership when a later subject explicitly performs the move."""
+
+    sentence_start = _camera_sentence_start(text, start)
+    prefix = text[max(sentence_start, start - 140) : start]
+    return bool(
+        re.search(
+            r"\b(?:while|as)\s+(?:the\s+)?(?:[a-z][\w'-]*\s+){0,4}"
+            r"(?:performs?|makes?|begins?|starts?|executes?|traces?)\s+"
+            r"(?:an?|the)\s*$",
+            prefix,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _stable_camera_pronoun_has_prior_subject(text: str, start: int) -> bool:
+    sentence_start = _camera_sentence_start(text, start)
+    prefix = text[sentence_start:start]
+    return bool(
+        re.search(
+            r"\b(?:frames?|shows?|captures?|centers?|holds?\s+on)\b",
+            prefix,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _stable_camera_pronoun_has_explicit_camera_ownership(
+    text: str,
+    start: int,
+    end: int,
+) -> bool:
+    """Resolve a narrow camera-pronoun carry despite an earlier framed subject."""
+
+    matched = text[start:end]
+    tail = text[end : min(len(text), end + 48)]
+    return bool(
+        re.search(
+            r"\b(?:camera|shot|view|framing)\b\s+(?:begins?|starts?)\b",
+            matched,
+            re.IGNORECASE,
+        )
+        or re.match(r"\s+around\b", tail, re.IGNORECASE)
+    )
+
+
+def analyze_ltx25_stable_camera_risks(
+    prompt: Any,
+    camera_diagnostics: Mapping[str, Any] | None = None,
+    long_horizon_active: bool = False,
+) -> dict[str, Any]:
+    """Return deterministic high-risk positive camera cues for stable I2V."""
+
+    text = re.sub(r"\s+", " ", str(prompt or "")).strip()
+    diagnostics = dict(camera_diagnostics or _analyze_camera_language(text, []))
+    negated_ranges = _camera_negated_ranges(text)
+    active = [
+        dict(item)
+        for item in diagnostics.get("active_motion_mentions", [])
+        if isinstance(item, Mapping)
+        and not _stable_camera_motion_has_intervening_subject_role(
+            text,
+            int(item.get("span", [0, 0])[0]),
+        )
+        and not _stable_camera_risk_span_is_negated(
+            text,
+            int(item.get("span", [0, 0])[0]),
+            int(item.get("span", [0, 0])[1]),
+            negated_ranges,
+        )
+    ]
+    categories: dict[str, list[dict[str, Any]]] = {
+        "orbit_or_rotation": [
+            item for item in active if str(item.get("family", "")) in {"orbit", "roll"}
+        ],
+        "sweeping_or_whip_motion": [
+            item
+            for item in active
+            if re.search(r"\b(?:sweep|whip[- ]?pan)", str(item.get("text", "")), re.IGNORECASE)
+        ],
+        "dolly_zoom": _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_DOLLY_ZOOM_RE,
+            negated_ranges,
+        ),
+        "shake_or_handheld_pursuit": [
+            item for item in active if str(item.get("family", "")) == "shake"
+        ],
+        "compound_or_reversal": _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_COMPOUND_RE,
+            negated_ranges,
+        ),
+        "pronounced_parallax": _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_PARALLAX_RE,
+            negated_ranges,
+        ),
+        "sustained_travel": (
+            _stable_camera_regex_matches(
+                text,
+                _STABLE_CAMERA_SUSTAINED_TRAVEL_RE,
+                negated_ranges,
+            )
+            if long_horizon_active
+            else []
+        ),
+    }
+    categories["orbit_or_rotation"].extend(
+        _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_ORBIT_ROTATION_RE,
+            negated_ranges,
+        )
+    )
+    categories["orbit_or_rotation"].extend(
+        _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_CIRCULAR_TRACKING_ARC_RE,
+            negated_ranges,
+        )
+    )
+    categories["orbit_or_rotation"].extend(
+        _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_SAME_CLAUSE_PRONOUN_RE,
+            negated_ranges,
+        )
+    )
+    pronoun_carry_matches = _stable_camera_regex_matches(
+        text,
+        _STABLE_CAMERA_PRONOUN_CARRY_RE,
+        negated_ranges,
+    )
+    categories["orbit_or_rotation"].extend(
+        item
+        for item in pronoun_carry_matches
+        if (
+            not _stable_camera_pronoun_has_prior_subject(
+                text,
+                int(item.get("span", [0, 0])[0]),
+            )
+            or _stable_camera_pronoun_has_explicit_camera_ownership(
+                text,
+                int(item.get("span", [0, 0])[0]),
+                int(item.get("span", [0, 0])[1]),
+            )
+        )
+    )
+    categories["orbit_or_rotation"].extend(
+        _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_PERSISTENT_RISK_RE,
+            negated_ranges,
+        )
+    )
+    categories["sweeping_or_whip_motion"].extend(
+        _stable_camera_regex_matches(text, _STABLE_CAMERA_SWEEP_RE, negated_ranges)
+    )
+    categories["shake_or_handheld_pursuit"].extend(
+        _stable_camera_regex_matches(
+            text,
+            _STABLE_CAMERA_HANDHELD_PURSUIT_RE,
+            negated_ranges,
+        )
+    )
+
+    active_families = {
+        str(item.get("family", ""))
+        for item in active
+        if str(item.get("family", ""))
+    }
+    if len(active_families) > 1:
+        categories["compound_or_reversal"].append(
+            {
+                "text": ", ".join(sorted(active_families)),
+                "span": [],
+                "diagnostic": "multiple_camera_motion_families",
+            }
+        )
+    directions_by_family: dict[str, set[str]] = {}
+    for item in active:
+        family = str(item.get("family", ""))
+        direction = str(item.get("direction", "unspecified"))
+        if family and direction != "unspecified":
+            directions_by_family.setdefault(family, set()).add(direction)
+    reversed_families = sorted(
+        family for family, directions in directions_by_family.items() if len(directions) > 1
+    )
+    if reversed_families:
+        categories["compound_or_reversal"].append(
+            {
+                "text": ", ".join(reversed_families),
+                "span": [],
+                "diagnostic": "camera_direction_reversal",
+            }
+        )
+
+    reason_map = {
+        "orbit_or_rotation": "ltx_stable_camera_orbit_or_rotation",
+        "sweeping_or_whip_motion": "ltx_stable_camera_sweeping_or_whip_motion",
+        "dolly_zoom": "ltx_stable_camera_dolly_zoom",
+        "shake_or_handheld_pursuit": "ltx_stable_camera_shake_or_handheld_pursuit",
+        "compound_or_reversal": "ltx_stable_camera_compound_or_reversal",
+        "pronounced_parallax": "ltx_stable_camera_pronounced_parallax",
+        "sustained_travel": "ltx_stable_camera_sustained_travel",
+    }
+    reasons = [reason_map[name] for name, matches in categories.items() if matches]
+    return {
+        "camera_capability": "stable",
+        "high_risk_positive_language": bool(reasons),
+        "categories": categories,
+        "reasons": reasons,
+    }
+
+
+_LONG_HORIZON_PHASE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "establish": re.compile(
+        r"\b(?:initially|at first|for (?:a|one) brief moment|briefly (?:holds?|remains?|stays?)|"
+        r"during the opening (?:(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten) seconds?|portion|moments?)|"
+        r"the opening (?:portion|moments?) (?:holds?|establishes?))\b",
+        re.IGNORECASE,
+    ),
+    "commit": re.compile(
+        r"\b(?:after (?:that|this|the brief hold|the opening)|from there|then (?:begins?|starts?|eases?|(?:gradually )?commits?)|"
+        r"commits?(?: gradually)? to|eases? into (?:the|a) (?:move|path|motion|trajectory))\b",
+        re.IGNORECASE,
+    ),
+    "sustain_reveal": re.compile(
+        r"\b(?:through most of (?:the )?(?:shot|clip|take)|for most of (?:the )?(?:shot|clip|take)|"
+        r"through(?:out)? the (?:long|sustained|middle) (?:portion|section)|"
+        r"continues? (?:steadily|at (?:a )?constant|along the same path)|"
+        r"sustains? (?:the|this) (?:move|path|motion|trajectory))\b",
+        re.IGNORECASE,
+    ),
+    "settle_hold": re.compile(
+        r"\b(?:only near the end|toward(?:s)? the end|(?:only )?during the final (?:(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten) seconds?|portion|moments?)|"
+        r"in the final (?:portion|moments?)|finally (?:slows?|decelerates?|settles?|holds?)|"
+        r"eases? (?:smoothly )?to (?:a )?(?:stop|rest)|settles? (?:into|on)|"
+        r"holds? (?:on|through) the final|the final frame holds?)\b",
+        re.IGNORECASE,
+    ),
+}
+
+_LONG_HORIZON_TERMINAL_COMPOSITION_RE = re.compile(
+    r"\b(?:final frame|ends?|finishes?|settles?|resolves?|holds?)\b[^.!?]{0,180}"
+    r"\b(?:composition|framing|view|tableau|arrangement|subject|scene|landscape|horizon|shot)\b|"
+    r"\b(?:composition|framing|view|tableau|arrangement)\b[^.!?]{0,100}"
+    r"\b(?:at|by|near|toward(?:s)?|in|on) the end\b",
+    re.IGNORECASE,
+)
+_LONG_HORIZON_CONSERVATION_RE = re.compile(
+    r"\b(?:retain(?:s|ed|ing)?|remain(?:s|ed|ing)?|preserv(?:e|es|ed|ing)|"
+    r"maintain(?:s|ed|ing)?|keep(?:s|ing)?|stay(?:s|ed|ing)?)\b[^.!?]{0,150}"
+    r"\b(?:same|unchanged|fixed|identity|count|proportion|color|position|relationship|geometry|appearance|wardrobe|prop|anchor)\b|"
+    r"\b(?:same|unchanged|fixed)\b[^.!?]{0,100}"
+    r"\b(?:identity|count|proportion|color|position|relationship|geometry|appearance|wardrobe|prop|anchor)\b",
+    re.IGNORECASE,
+)
+_LONG_HORIZON_FORBIDDEN_DISCONTINUITY_RE = re.compile(
+    r"\b(?:no|without|never)\b[^.!?]{0,140}"
+    r"\b(?:cuts?|duplication|replacement|teleport(?:s|ing|ation)?|spontaneous growth|"
+    r"popping objects?|identity changes?|lens changes?|lighting drift|abrupt refram(?:e|ing))\b",
+    re.IGNORECASE,
+)
+
+
+def _ltx_sentence_count(text: str) -> int:
+    if not text.strip():
+        return 0
+    sentences = re.findall(r"[^.!?]+(?:[.!?]+(?:[\"\u201d])?|$)", text)
+    return len([item for item in sentences if re.search(r"[A-Za-z0-9]", item)])
+
+
+def analyze_ltx25_long_horizon_prompt(
+    prompt: Any,
+    long_horizon_mode: Any,
+    duration_seconds: Any,
+    generation_mode: Any = "text_to_video",
+) -> dict[str, Any]:
+    """Return nonblocking diagnostics for the experimental pacing contract."""
+
+    raw_text = str(prompt or "")
+    text = re.sub(r"\s+", " ", raw_text).strip()
+    plan = ltx25_long_horizon_plan(long_horizon_mode, duration_seconds)
+    phase_hits = {
+        name: bool(pattern.search(text))
+        for name, pattern in _LONG_HORIZON_PHASE_PATTERNS.items()
+    }
+    covered_phases = [name for name, matched in phase_hits.items() if matched]
+    word_count = len(re.findall(r"\b[\w'-]+\b", text))
+    sentence_count = _ltx_sentence_count(text)
+    paragraph_count = len(
+        [item for item in re.split(r"(?:\r?\n){2,}|\r?\n", raw_text) if item.strip()]
+    )
+    terminal_composition = bool(_LONG_HORIZON_TERMINAL_COMPOSITION_RE.search(text))
+    conservation = bool(_LONG_HORIZON_CONSERVATION_RE.search(text))
+    forbidden_discontinuities = bool(_LONG_HORIZON_FORBIDDEN_DISCONTINUITY_RE.search(text))
+    warnings: list[str] = []
+    normalized_generation_mode = normalize_ltx25_generation_mode(generation_mode)
+
+    if plan["active"]:
+        if len(covered_phases) < 4:
+            warnings.append("ltx_long_horizon_phase_coverage_incomplete")
+        if not terminal_composition:
+            warnings.append("ltx_long_horizon_terminal_composition_missing")
+        if normalized_generation_mode in {"image_to_video", "first_last_frame"} and not conservation:
+            warnings.append("ltx_long_horizon_conservation_cue_missing")
+        if paragraph_count != 1:
+            warnings.append("ltx_long_horizon_not_single_paragraph")
+        if sentence_count < 4 or sentence_count > 8:
+            warnings.append("ltx_long_horizon_sentence_count_outside_4_8")
+        if word_count < 150:
+            warnings.append("ltx_long_horizon_prompt_below_150_words")
+        elif word_count > 200:
+            warnings.append("ltx_long_horizon_prompt_over_200_words")
+
+    return {
+        "schema": LTX25_LONG_HORIZON_SCHEMA,
+        "requested_mode": plan["requested_mode"],
+        "active": bool(plan["active"]),
+        "activation_reason": plan["activation_reason"],
+        "duration_seconds": plan["duration_seconds"],
+        "experimental": bool(plan["experimental"]),
+        "phase_plan": list(plan["phases"]),
+        "targets": {
+            "phase_count": int(plan["phase_count"]),
+            "word_range": list(plan["recommended_word_range"]),
+            "hard_max_words": int(plan["hard_max_words"]),
+            "sentence_range": list(plan["recommended_sentence_range"]),
+            "single_paragraph": bool(plan["active"]),
+        },
+        "observed": {
+            "word_count": word_count,
+            "sentence_count": sentence_count,
+            "paragraph_count": paragraph_count,
+            "phase_coverage_count": len(covered_phases),
+            "covered_phases": covered_phases,
+            "phase_cues": phase_hits,
+            "terminal_composition_cue": terminal_composition,
+            "conservation_cue": conservation,
+            "forbidden_discontinuity_cue": forbidden_discontinuities,
+        },
+        "warnings": list(dict.fromkeys(warnings)),
+    }
+
+
 def analyze_ltx25_prompt_complexity(
     prompt: Any,
     mode: Any,
     duration_seconds: Any,
+    long_horizon_mode: Any = "off",
 ) -> dict[str, Any]:
     text = re.sub(r"\s+", " ", str(prompt or "")).strip()
     normalized_mode = normalize_ltx25_generation_mode(mode)
     if normalized_mode == "auto":
         normalized_mode = "text_to_video"
-    budget = ltx25_complexity_budget(normalized_mode, duration_seconds)
+    budget = ltx25_complexity_budget(normalized_mode, duration_seconds, long_horizon_mode)
     cut_matches = _active_cut_matches(text)
     cut_count = len(cut_matches)
     cut_spans = [match.span() for match in cut_matches]
@@ -980,6 +1662,15 @@ def analyze_ltx25_prompt_complexity(
         warnings.append("ltx_prompt_below_recommended_detail")
     elif word_count > 240:
         warnings.append("ltx_prompt_above_recommended_detail")
+    long_horizon = analyze_ltx25_long_horizon_prompt(
+        prompt,
+        long_horizon_mode,
+        duration_seconds,
+        normalized_mode,
+    )
+    warnings.extend(long_horizon["warnings"])
+    if long_horizon["active"] and major_actions > 4:
+        warnings.append("ltx_long_horizon_action_density_high")
 
     return {
         "schema": LTX25_CONTRACT_SCHEMA,
@@ -1016,6 +1707,7 @@ def analyze_ltx25_prompt_complexity(
             "distinct_audio_layers": audio_layers,
             "quoted_spoken_words": spoken_words,
         },
+        "long_horizon": long_horizon,
         "reasons": list(dict.fromkeys(reasons)),
         "warnings": list(dict.fromkeys(warnings)),
     }
@@ -1136,6 +1828,8 @@ def validate_ltx25_prompt(
     mode_report: Mapping[str, Any],
     media_metadata: Mapping[str, Any] | None,
     duration_seconds: Any,
+    long_horizon_mode: Any = "off",
+    camera_capability: Any = "advanced",
 ) -> dict[str, Any]:
     metadata = dict(media_metadata or {})
     mode = normalize_ltx25_generation_mode(mode_report.get("resolved_mode", "text_to_video"))
@@ -1186,7 +1880,28 @@ def validate_ltx25_prompt(
     if contradictions:
         reasons.append("ltx_first_frame_prompt_conflict")
 
-    complexity = analyze_ltx25_prompt_complexity(text, mode, duration_seconds)
+    complexity = analyze_ltx25_prompt_complexity(
+        prompt,
+        mode,
+        duration_seconds,
+        long_horizon_mode,
+    )
+    normalized_camera_capability = normalize_ltx25_camera_capability(
+        camera_capability
+    )
+    stable_camera_risks = analyze_ltx25_stable_camera_risks(
+        text,
+        complexity.get("observed", {}).get("camera_diagnostics", {}),
+        bool(complexity.get("long_horizon", {}).get("active")),
+    )
+    complexity["camera_capability"] = normalized_camera_capability
+    complexity["stable_camera_risks"] = stable_camera_risks
+    if normalized_camera_capability == "stable":
+        complexity["reasons"] = list(
+            dict.fromkeys(
+                [*complexity["reasons"], *stable_camera_risks["reasons"]]
+            )
+        )
     if mode in {"image_to_video", "first_last_frame"} and first_attached:
         # The conditioning frame supplies the real camera geometry.  Keep the
         # compiler instruction that asks for the full framing triple, but do
@@ -1237,6 +1952,7 @@ def validate_ltx25_prompt(
     return {
         "schema": LTX25_CONTRACT_SCHEMA,
         "mode": mode,
+        "camera_capability": normalized_camera_capability,
         "ready": not reasons,
         "reasons": list(dict.fromkeys(reasons)),
         "warnings": list(dict.fromkeys(warnings)),
@@ -1251,63 +1967,197 @@ def ltx25_compiler_contract(
     mode: Any,
     duration_seconds: Any,
     budget: Mapping[str, Any] | None = None,
+    long_horizon_mode: Any = "off",
+    audio_enabled: bool = True,
+    camera_capability: Any = "advanced",
 ) -> str:
     normalized_mode = normalize_ltx25_generation_mode(mode)
     if normalized_mode == "auto":
         normalized_mode = "text_to_video"
-    limits = dict(budget or ltx25_complexity_budget(normalized_mode, duration_seconds))
-    duration = float(limits.get("duration_seconds", 5.0))
-    common = (
-        "Write the LTX-2.5 positive prompt as one continuous chronological natural-English training caption, normally 150-220 words. "
-        "Describe only objective visible and audible facts in active present tense; do not explain intent or emotion that cannot be seen or heard. "
-        "For every shot, weave in exactly one official opening shot type—extreme wide shot, wide shot, medium shot, medium close-up, close-up, or extreme close-up—followed by its viewpoint or angle, then say whether the camera remains explicitly locked/static or how it moves through a physically continuous subject-relative path. Use flowing grammar such as 'a medium shot frames the subject, captured from a front-facing angle'; never emit framing tags or labels. "
-        "A continuous path may evolve shot scale and viewpoint without creating a new shot. Compatible simultaneous or sequential motion phases may occur within that path; describe their direction, speed, support, parallax, timing, and start-to-end framing without turning them into cuts. "
-        "Integrate sound beside the event that causes it. Preserve exact requested speech in ordinary straight double quotes with speaker and delivery attribution. "
+    normalized_camera_capability = normalize_ltx25_camera_capability(
+        camera_capability
     )
+    stable_camera = normalized_camera_capability == "stable"
+    long_horizon = ltx25_long_horizon_plan(long_horizon_mode, duration_seconds)
+    limits = dict(
+        budget
+        or ltx25_complexity_budget(
+            normalized_mode,
+            duration_seconds,
+            long_horizon["requested_mode"],
+        )
+    )
+    duration = float(limits.get("duration_seconds", 5.0))
+    prompt_length_rule = (
+        "Write the LTX-2.5 positive prompt as one continuous chronological natural-English training caption of 150-195 words, never more than 200 words, and generally 4-8 sentences. "
+        if long_horizon["active"]
+        else "Write the LTX-2.5 positive prompt as one continuous chronological natural-English training caption, normally 150-220 words. "
+    )
+    audio_contract = (
+        "Integrate sound beside the event that causes it. Preserve exact requested speech in ordinary straight double quotes with speaker and delivery attribution. "
+        if audio_enabled
+        else ""
+    )
+    fact_scope = "visible and audible facts" if audio_enabled else "visible facts"
+    camera_path_contract = (
+        "Camera capability is Stable / base model, and this limit overrides creativity intensity and any otherwise-unspecified camera ambition. "
+        "Prefer an explicitly locked, static, or stabilized camera. When movement materially improves legibility, use only one restrained single-axis move: a short gentle push or pull, a small pan or tilt, or a short lateral track; keep the subject framing readable and settle without changing perspective aggressively. "
+        "Do not author an orbit, circular arc, circle-around, roll, rotation, spin, camera swirl, sweeping or whip movement, dolly zoom, camera shake, handheld pursuit, compound or multi-axis path, direction reversal, pronounced/layered/dizzying parallax, or sustained camera travel. "
+        "Creativity may still shape art direction, lighting, subject performance, choreography, sound, and environmental motion. "
+        if stable_camera
+        else (
+            "A continuous path may evolve shot scale and viewpoint without creating a new shot. Compatible simultaneous or sequential motion phases may occur within that path; describe their direction, speed, support, parallax, timing, and start-to-end framing without turning them into cuts. "
+        )
+    )
+    common = prompt_length_rule + (
+        f"Describe only objective {fact_scope} in active present tense; do not explain intent or emotion that cannot be observed. "
+        "For every shot, weave in exactly one official opening shot type—extreme wide shot, wide shot, medium shot, medium close-up, close-up, or extreme close-up—followed by its viewpoint or angle, then say whether the camera remains explicitly locked/static or how it moves through a physically continuous subject-relative path. Use flowing grammar such as 'a medium shot frames the subject, captured from a front-facing angle'; never emit framing tags or labels. "
+    ) + camera_path_contract + audio_contract
     limits_text = (
         f"The clip lasts {duration:.3f} seconds. Use at most {int(limits['max_shots'])} shot(s), "
         f"{int(limits['max_cuts'])} cut(s), and about {int(limits['max_major_actions'])} major action beat(s); "
         "keep camera motion physically achievable in the available time and simplify the brief rather than cramming more events into the duration. "
     )
-    if normalized_mode == "image_to_video":
+    if normalized_mode == "image_to_video" and long_horizon["active"]:
+        mode_text = (
+            "This is long-horizon image-to-video. Silently inspect the supplied first frame and build a minimal critical anchor set containing only the identity, subject count, key props, colors, and spatial relationships that must remain stable. Do not emit that inventory. "
+            "In the final caption, open with only the few critical first-frame anchors needed for continuity, then concentrate on what changes next; do not redundantly recaption every static visible detail. "
+            "Motion begins from the exact supplied frame without changing its time of day, location, subject identity, subject count, key-prop relationships, or opening camera geometry. "
+            "Use one continuous take with no hard cuts, montage, teleports, discontinuous reframing, replacement, duplication, unrequested growth, or newly invented off-frame participant required to make the action work. "
+            + (
+                "Keep the camera locked or stabilized through the long take; if one restrained move is necessary, complete that single-axis move early and hold the resulting readable composition rather than sustaining camera travel. "
+                if stable_camera
+                else "Use one dominant physically continuous camera intention. Compatible acceleration, deceleration, reframing, tilt, or parallax phases may evolve inside that same path, but never become separate shots or reversals unless the brief explicitly requests them. "
+            )
+            + "Conservation applies only to facts the brief does not ask to change: preserve all requested transformations instead of freezing, omitting, or weakening them. "
+            "Reveal existing space and detail through motion rather than making objects pop into existence. End in a concrete observable composition and hold it. "
+        )
+    elif normalized_mode == "image_to_video":
         mode_text = (
             "This is image-to-video. Begin by describing the supplied first frame exactly: existing subjects and count, appearance and wardrobe, environment, lighting, composition, exactly one opening shot type from the official list, viewpoint, and opening camera geometry. The opening shot type must describe the supplied frame; an ending or destination scale later in the camera move does not replace it. "
             "Name the observed angle when it is clear; otherwise say that the camera starts from the exact supplied first-frame camera viewpoint instead of guessing an angle. "
             "The generated motion starts from that exact frame without changing its time of day, location, subject identity, subject count, or opening framing. "
-            "A single still frame does not determine the future camera path or establish that the camera remains static after the opening instant. Explicit user or verified-evidence camera behavior always wins. When the future path is unspecified, choose a physically suitable camera state or path according to the selected creativity mode and depart smoothly from the exact opening geometry. "
-            "Use one continuous take with no hard cuts, montage, teleports, discontinuous reframing, or newly invented off-frame participant required to make the main action work. "
-            "One continuous take constrains editing and spatial continuity, not camera speed, spatial travel, or the number of compatible camera-motion phases. Do not default to a slow zoom, generic pan, or static hold merely because the input is a still. "
-            "Introduce only motion and details that can plausibly develop from the visible first-frame geometry during the available duration. "
+            "A single still frame does not determine the future camera path after the opening instant. Explicit verified camera evidence remains authoritative. "
+            + (
+                "When future camera behavior is unspecified, default to a locked or stabilized hold and add at most one restrained single-axis move only when it improves legibility. A risky camera request requires Advanced / controlled camera rather than silent execution in Stable mode. "
+                if stable_camera
+                else "Explicit user camera behavior always wins. When the future path is unspecified, choose a physically suitable camera state or path according to the selected creativity mode and depart smoothly from the exact opening geometry. "
+            )
+            + "Use one continuous take with no hard cuts, montage, teleports, discontinuous reframing, or newly invented off-frame participant required to make the main action work. "
+            + (
+                "One continuous take does not require camera travel; carry the duration with readable subject, prop, lighting, atmospheric, and environmental motion while the camera stays stable. "
+                if stable_camera
+                else "One continuous take constrains editing and spatial continuity, not camera speed, spatial travel, or the number of compatible camera-motion phases. Do not default to a slow zoom, generic pan, or static hold merely because the input is a still. "
+            )
+            + "Introduce only motion and details that can plausibly develop from the visible first-frame geometry during the available duration. "
+        )
+    elif normalized_mode == "first_last_frame" and long_horizon["active"]:
+        mode_text = (
+            "This is long-horizon first-and-last-frame video. Silently identify only the stable correspondences needed to connect the supplied endpoints, then emit a compact caption focused on the changes between them rather than exhaustively restating either image. "
+            "Use one physically continuous take from the exact first-frame camera geometry to the exact last-frame subjects, environment, lighting, composition, destination scale, and viewpoint. "
+            "Preserve identity, count, key props, and causal state; do not use cuts, montage, teleports, duplication, replacement, discontinuous lighting, or a path that cannot connect both anchors. "
+            + (
+                "Use the least-invasive locked or single-axis stabilized bridge compatible with both endpoints, then hold the exact terminal composition; require Advanced / controlled camera if the endpoints demand compound travel or a viewpoint reversal. "
+                if stable_camera
+                else "Use one dominant camera intention with compatible internal motion phases, then decelerate into the exact terminal composition and hold it. "
+            )
         )
     elif normalized_mode == "first_last_frame":
         mode_text = (
             "This is first-and-last-frame video. Describe the supplied first frame exactly, including exactly one opening shot type from the official list, then one physically continuous take that bridges to the supplied last frame, and finish on the last frame's exact subjects, environment, lighting, composition, destination shot scale, and viewpoint. The destination scale never substitutes for the opening shot type. "
             "Name observed endpoint angles when they are clear; otherwise describe the move from the exact supplied first-frame camera viewpoint to the exact supplied last-frame camera viewpoint instead of guessing. "
             "Do not use hard cuts, montage, teleports, identity swaps, discontinuous lighting changes, or a camera path that cannot connect both anchors. "
-            "The still endpoints do not determine the camera path between them or require an inert bridge. Explicit user or verified-evidence camera behavior always wins. When the bridge is unspecified, choose physically suitable choreography according to the selected creativity mode; non-faithful modes may make it assertive, fast, or compound. "
-            "The continuous bridge may use compatible simultaneous or sequential motion phases when they form one feasible path between the anchored viewpoints; endpoint constraints limit discontinuity, not motion ambition. "
-            "Every intermediate action must causally move the first-frame state toward the last-frame state within the available duration. "
+            + (
+                "The still endpoints do not determine the bridge between them. Use the least-invasive locked or single-axis stabilized camera state compatible with both endpoints; do not invent assertive, fast, compound, or reversing camera travel, and require Advanced / controlled camera if the endpoint geometries cannot be connected safely. "
+                "The continuous bridge may change subject action and environmental state while camera movement remains restrained. "
+                if stable_camera
+                else (
+                    "The still endpoints do not determine the camera path between them or require an inert bridge. Explicit user or verified-evidence camera behavior always wins. When the bridge is unspecified, choose physically suitable choreography according to the selected creativity mode; non-faithful modes may make it assertive, fast, or compound. "
+                    "The continuous bridge may use compatible simultaneous or sequential motion phases when they form one feasible path between the anchored viewpoints; endpoint constraints limit discontinuity, not motion ambition. "
+                )
+            )
+            + "Every intermediate action must causally move the first-frame state toward the last-frame state within the available duration. "
         )
     elif normalized_mode == "legacy_video":
         mode_text = (
             "This is a legacy source-video recreation or image-identity/video-control workflow. Preserve the supplied clip chronologically: its opening framing, subject-camera relationship, action and blocking, camera path or static hold, focus and lens changes, and closing framing. "
             "When an identity image is also supplied, transfer only that image's subject identity and appearance while the source video continues to control pose, motion, timing, composition, camera choreography, and scene geometry. "
         )
+    elif long_horizon["active"]:
+        mode_text = (
+            "This is long-horizon text-to-video with no conditioning frame. Establish the opening subject, setting, lighting, composition, shot scale, viewpoint, and camera state directly from the brief. "
+            "Develop the entire duration as one continuous take with no cuts, transitions, montage, teleports, or unrelated location changes. "
+            + (
+                "Use subject, prop, lighting, and environmental evolution—not sustained camera travel—to arrive at the terminal composition in the same stable shot. "
+                if stable_camera
+                else "Use the terminal composition as the destination of the single camera-and-subject trajectory, not as a new shot. "
+            )
+        )
     else:
         mode_text = (
             "This is text-to-video with no conditioning frame. Establish the opening subject, setting, lighting, composition, shot scale, viewpoint, and camera state directly from the brief. "
             "A cut is allowed only when it reveals a genuinely new subject, space, state, viewpoint, or time and remains inside the shot budget. "
         )
-    return common + mode_text + limits_text
+    long_horizon_text = ""
+    if long_horizon["active"]:
+        phases = {item["name"]: item for item in long_horizon["phases"]}
+        if stable_camera:
+            continuity_ledger = (
+                "Silently check a conservation ledger, one stable camera state, the observable terminal composition, forbidden unrequested discontinuities, and one continuous audio identity. "
+                if audio_enabled
+                else "Silently check a conservation ledger, one stable camera state, the observable terminal composition, and forbidden unrequested discontinuities. "
+            )
+            sustained_detail = (
+                "Use at most four independent causal actions regardless of clip length; fill time with readable sustained subject, prop, lighting, atmospheric, and environmental motion, restrained micro-motion, ambience, and synchronized transient sounds rather than camera travel or extra plot beats. "
+                if audio_enabled
+                else "Use at most four independent causal actions regardless of clip length; fill time with readable sustained subject, prop, lighting, atmospheric, and environmental motion and restrained micro-motion rather than camera travel or extra plot beats. "
+            )
+            commit_object = "one dominant subject-and-environment motion"
+            sustain_object = "that motion while the camera remains stable"
+        else:
+            continuity_ledger = (
+                "Silently check a conservation ledger, one dominant camera path, the observable terminal composition, forbidden unrequested discontinuities, and one continuous audio identity. "
+                if audio_enabled
+                else "Silently check a conservation ledger, one dominant camera path, the observable terminal composition, and forbidden unrequested discontinuities. "
+            )
+            sustained_detail = (
+                "Use at most four independent causal actions regardless of clip length; fill time with sustained movement, parallax, restrained subject micro-motion, ambience, and synchronized transient sounds rather than extra plot beats. "
+                if audio_enabled
+                else "Use at most four independent causal actions regardless of clip length; fill time with sustained movement, parallax, and restrained subject micro-motion rather than extra plot beats. "
+            )
+            commit_object = "the one dominant path"
+            sustain_object = "that path"
+        long_horizon_text = (
+            "Experimental long-horizon planning is active. Before drafting, silently preplan a four-phase pacing arc inside the same continuous take; do not emit the plan, phase names, headings, timestamps, timecodes, shot labels, or planning metadata. "
+            "The silent phase labels are establish, commit, sustain/reveal, and settle/hold. "
+            f"Use about {float(phases['establish']['end_seconds']) - float(phases['establish']['start_seconds']):.3f} seconds to establish the anchored state with micro-motion, "
+            f"about {float(phases['commit']['end_seconds']) - float(phases['commit']['start_seconds']):.3f} seconds to commit smoothly to {commit_object}, "
+            f"about {float(phases['sustain_reveal']['end_seconds']) - float(phases['sustain_reveal']['start_seconds']):.3f} seconds to sustain {sustain_object} and reveal existing space, and "
+            f"about {float(phases['settle_hold']['end_seconds']) - float(phases['settle_hold']['start_seconds']):.3f} seconds to decelerate into a concrete terminal composition and hold. Treat these durations as elastic pacing guidance, not cuts or chapters. "
+            "Express that pacing with natural relative language such as initially, then, through most of the shot, and only near the end. "
+            f"{continuity_ledger}"
+            f"{sustained_detail}"
+            "If the world is already surreal, preserve that premise instead of escalating it through unrelated transformations unless the brief requests transformation. "
+        )
+    return common + mode_text + limits_text + long_horizon_text
 
 
 __all__ = [
+    "LTX25_CAMERA_CAPABILITIES",
     "LTX25_CONTRACT_SCHEMA",
     "LTX25_GENERATION_MODES",
+    "LTX25_LONG_HORIZON_AUTO_THRESHOLD_SECONDS",
+    "LTX25_LONG_HORIZON_MODES",
+    "LTX25_LONG_HORIZON_SCHEMA",
+    "analyze_ltx25_long_horizon_prompt",
     "analyze_ltx25_prompt_complexity",
+    "analyze_ltx25_stable_camera_risks",
     "ltx25_compiler_contract",
     "ltx25_complexity_budget",
+    "ltx25_long_horizon_plan",
     "normalize_ltx25_generation_mode",
+    "normalize_ltx25_camera_capability",
+    "normalize_ltx25_long_horizon_mode",
     "resolve_ltx25_generation_mode",
     "validate_ltx25_prompt",
 ]

@@ -179,6 +179,59 @@ class Ltx25CameraMotionContractTests(unittest.TestCase):
         )
         self.assertNotIn("ltx_camera_state_missing", report["reasons"])
 
+    def test_nominal_tracking_arc_is_a_continuous_camera_path(self) -> None:
+        prompt = (
+            "A medium shot starts from the exact supplied first-frame viewpoint. "
+            "The camera begins a slow, handheld-style tracking arc around her, gaining kinetic "
+            "energy as she starts to dance. As the camera decelerates, it settles into a tight "
+            "close-up and holds."
+        )
+        report = self.contract.analyze_ltx25_prompt_complexity(
+            prompt,
+            "image_to_video",
+            25.0,
+            "auto",
+        )
+
+        self.assertIn(
+            "tracking arc",
+            {match["text"].casefold() for match in report["observed"]["camera_motion_matches"]},
+        )
+        self.assertNotIn("ltx_camera_state_missing", report["reasons"])
+
+    def test_replayed_25_second_candidate_passes_camera_state_validation(self) -> None:
+        prompt = (
+            "A medium shot captures a woman with curly blonde hair, wearing a green floral print "
+            "bikini, holding a green game controller aloft in a dimly lit, crowded party setting "
+            "with harsh flash lighting. Starting from this anchored frame, she lets out a joyful "
+            "shout as the muffled thumping of an alt-pop beat and ambient crowd chatter fills the "
+            "room. The camera begins a slow, handheld-style tracking arc around her, gaining "
+            "kinetic energy as she starts to dance rhythmically. Through most of the shot, she "
+            "spins slowly, the game controller held steady in her raised hand while the background "
+            "figures of partygoers blur in a bokeh of movement and light. The direct flash creates "
+            "glints on her skin and deep shadows behind her, emphasizing the late90s aesthetic. "
+            "As the camera decelerates, it settles into a tight close-up on her expressive face as "
+            "she laughs and looks directly into the lens. The clip ends holding on this vibrant, "
+            "high-energy expression as the music reaches a brief crescendo and the sound of a "
+            "cheering crowd fades into a rhythmic hum."
+        )
+        metadata = self._conditioned_metadata("image_to_video")
+        mode_report = self.contract.resolve_ltx25_generation_mode(
+            "image_to_video",
+            metadata,
+            1,
+        )
+        report = self.contract.validate_ltx25_prompt(
+            prompt,
+            mode_report,
+            metadata,
+            25.0,
+            "auto",
+        )
+
+        self.assertTrue(report["ready"], report["reasons"])
+        self.assertNotIn("ltx_camera_state_missing", report["reasons"])
+
     def test_camera_pronoun_carries_across_a_compound_path(self) -> None:
         prompt = (
             "A medium shot at eye level follows the camera as it pans right, then tilts up, "
