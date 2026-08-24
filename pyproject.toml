@@ -1,13 +1,15 @@
 [project]
 name = "diffusiongemma-prompt-builder"
 version = "0.2.0"
-description = "DiffusionGemma Director prompt authoring, measured-audio controls, and synchronized LTX/MiniMax-H3 production planning for ComfyUI."
+description = "DiffusionGemma Director prompt authoring, measured-audio controls, synchronized video planning, and governed MiniMax-H3 advertisement production for ComfyUI."
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
     "accelerate>=1.14.0",
     "comfy-kitchen>=0.2.10",
     "jsonschema>=4.26.0",
+    "numpy>=1.26.0",
+    "Pillow>=10.0.0",
     "safetensors>=0.7.0",
     "tqdm>=4.67.0",
     "transformers>=5.12.1",

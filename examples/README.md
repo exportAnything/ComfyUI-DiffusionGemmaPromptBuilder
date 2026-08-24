@@ -152,6 +152,71 @@ Replace both saved `LoadImage` choices with your own primary identity image and 
 
 The repository copy is the validated V6 graph used by the Desktop and ComfyUI deployments at the time of this changelog. Its migration marker and canonical JSON SHA-256 are regression-tested without depending on those mutable external copies or platform-specific line endings.
 
+## Separate MiniMax-H3 Advertisement production path
+
+Advertisement production is additive and does not replace or migrate V6. The user-editable workflow has a fresh revision-1 graph identity and no shared mutable subgraph UUID with V6:
+
+```text
+16_minimax_h3_ref2va_advertisement_music3_v1.json
+```
+
+Its governed API-format fixture is:
+
+```text
+api/17_minimax_h3_ref2va_advertisement_music3_glowbloom_v1_api.json
+```
+
+Its companion manifest records graph hashes, model selections, reference roles, deliverables, adaptation status, and the default honest-QA posture. The earlier `api/16_minimax_h3_ref2va_advertisement_glowbloom_v1_api.json` remains as field-test lineage; new Advertisement work should use the Music 3 fixture rather than treating the earlier graph as the hardened contract.
+
+The saved reference contract is:
+
+```text
+<Picture 1> performer hero identity
+<Picture 2> same-performer contact sheet
+<Picture 3> independent product/package contact sheet
+<Picture 4> hash-verified, downscaled copy of the exact retained prior-lane final frame; continuity only
+```
+
+Select three images in that order. `DiffusionGemmaAdvertisementReferenceAssetPrep` normalizes them and computes the three SHA-256 values automatically. Picture 3 retains a separate product budget and must not be merged with either performer reference. Picture 4 is reserved by the contract and is populated only by a hash-verified, downscaled copy of the previous H3 lane's exact retained final frame; it is never a source identity.
+
+`ADVERTISEMENT CONTROLS` is the only shared duration, native-shot, performance, aspect, Ref2VA mode, H3 audio/dialogue policy, excerpt-start, generation-model, lane-ceiling, and deliverable authority in Advertisement v1. The release intentionally locks a 30-second 9:16 master with derived tail-selected 15-second and 6-second cutdowns, keeps one shared shot count, drives the splitter aspect, and exposes Natural or Dance performance. Alternate reference layouts, non-relay seam modes, Lyrics without timed evidence, and VO without an input path are hidden instead of offered as broken combinations.
+
+`SOUNDTRACK SOURCE` has three lazy origins:
+
+- **MiniMax Music 3** is the default generated path.
+- **Upload song** accepts a user-selected soundtrack without evaluating either generator.
+- **Legacy ACE-Step** preserves the earlier generated-music route as a fallback.
+
+The separate soundtrack content policy is `Instrumental`, `Vocal`, or `Auto`. Instrumental Music 3 output is not rejected for lacking a vocal proxy; Vocal mode requires vocal evidence and governed tagged lyrics. The 30-second preset requests 35 seconds from Music 3 so the selector can lock an exact 30-second candidate window. Its verified local model selections are:
+
+```text
+models/text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors
+models/diffusion_models/minimax_music3_dit_fp16.safetensors
+models/vae/minimax_music3_dav.safetensors
+```
+
+The combined editable graph retains the Legacy ACE-Step fallback. ComfyUI may validate linked lazy loader/model choices before executing the selected source, so the saved ACE assets and `qwen_4b_ace15.safetensors` text encoder must still be discoverable even when MiniMax Music 3 is selected. The Music3-only API fixture avoids this fallback dependency.
+
+The exact 99-node API fixture is runtime-proven end to end on an isolated ComfyUI `0.33.1` environment: both 15-second H3 lanes, retained-tail Picture 4 relay, deterministic end card, all diagnostic roots, and exact 30-second/15-second/6-second review media completed without node errors. The master was 720 frames at 480x864/24 fps with exactly 30.000 seconds of stereo audio; the cutdowns were 360 and 144 frames with exact matching audio clocks. A sampled visual contact-sheet review found stable performer/wardrobe and recognizable package continuity. The formal QA status correctly remains blocked because identity, package, copy, and audio sync have not all received evidence-backed human or measured approval.
+
+The API fixture is intentionally MiniMax Music 3-only; Upload song and Legacy ACE-Step exist only in the combined editable UI workflow. Both artifacts also require the native H3 files below:
+
+```text
+models/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
+models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+models/vae/minimax_h3_video_vae_fp16.safetensors
+models/vae/minimax_h3_audio_vae_fp32.safetensors
+models/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+```
+
+The Director loader is saved as `models/LLM/diffusiongemma-26B-A4B-it-NVFP4`, relative to the ComfyUI application directory. Edit that field to a full local repo-folder path if the process uses a different working directory or model layout.
+
+H3 receives only the selected soundtrack as its motion guide. The reusable mixer supports separate non-diegetic voice-over only in the final delivery mix and never in H3 conditioning, but Advertisement v1 locks VO to `None` until an actual upload/loader path is connected. Finishing replaces the governed master tail with a deterministic exact-copy end card, then emits actual 15-second and 6-second frame/audio cutdowns alongside the 30-second 9:16 master. Requested 1:1 and 16:9 adaptations remain explicitly unrendered until a semantic reframe renderer exists.
+
+The runtime-proven MiniMax Music 3 candidate passed technical QC but produced a signal-estimated `87.890625` BPM instead of the requested `122`; the selector records this as an advisory rather than pretending the generative tempo is exact. H3 still follows the selected waveform itself. Use Upload song or a stricter candidate lock when the numerical BPM is a hard campaign requirement.
+
+The QA node distinguishes `pass`, `fail`, and `not_measured`; a pass without evidence is downgraded to `not_measured`. Automatic MP4 and soundtrack saves are labeled review drafts rather than delivery approvals. Technical assembly can pass while performer identity, product identity, copy legibility, or audio sync remains unmeasured. Generated in-scene packaging text is not guaranteed, exact copy is governed only on the deterministic end card, and stochastic performer/product drift still requires human or measured review. The fictional GlowBloom inputs and rendered campaign media are not bundled.
+
 ## LTX 2.3 Reframe with selectable audio
 
 The provisional, unexported repository prototype is:
