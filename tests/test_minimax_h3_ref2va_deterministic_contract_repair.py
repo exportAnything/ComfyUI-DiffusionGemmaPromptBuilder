@@ -420,6 +420,196 @@ class MiniMaxH3Ref2VADeterministicContractRepairTests(unittest.TestCase):
         self.assertIn("<Subject 1> (derived from <Picture 1>)", timeline)
         self.assertNotIn("minimax_h3_ref_subject_usage_invalid", self.reasons(repaired))
 
+    def test_live_dropped_n_music_alias_with_empty_canonical_footer_is_repaired(self) -> None:
+        music_heading = "non_diegetic_music:\n"
+        candidate = self.valid_prompt().replace(
+            music_heading,
+            "on_diegetic_music:\n",
+            1,
+        ) + "\n\nnon_diegetic_music:"
+
+        self.assertIn("minimax_h3_extra_top_level_field", self.reasons(candidate))
+        self.assertIn("minimax_h3_ref_missing_non_diegetic_music", self.reasons(candidate))
+
+        repaired = self.nodes._repair_minimax_h3_ref2va_structure(
+            candidate,
+            self.user_prompt(),
+            self.manifest(),
+            15.0,
+        )
+
+        self.assertEqual(repaired.count("non_diegetic_music:"), 1)
+        self.assertNotRegex(repaired, r"(?m)^on_diegetic_music:")
+        self.assertIn("The exact locked fast-paced rap track", repaired)
+        self.assertEqual(self.reasons(repaired), [])
+
+    def test_duplicate_empty_music_footer_preserves_complete_music_section(self) -> None:
+        candidate = self.valid_prompt() + "\n\nnon_diegetic_music:"
+
+        repaired = self.nodes._repair_minimax_h3_ref2va_structure(
+            candidate,
+            self.user_prompt(),
+            self.manifest(),
+            15.0,
+        )
+
+        self.assertEqual(repaired.count("non_diegetic_music:"), 1)
+        self.assertIn("The exact locked fast-paced rap track", repaired)
+        self.assertEqual(self.reasons(repaired), [])
+
+    def test_live_cosmic_environment_subject_gets_a_timeline_binding(self) -> None:
+        user_prompt = (
+            "No dialogue. Superman holds the lifeless Lois Lane in space, overcome with guilt and grief before his "
+            "sadness turns to anger and he rushes back to Earth as a streak of energy."
+        )
+        manifest = (
+            "<Picture 1>: [dg:identity,appearance,color,environment,lighting,composition] sole visual reference for "
+            "Superman, Lois Lane, their visible appearance, colors, spatial relationship, space environment, lighting, "
+            "and composition; preserve visible identities and scene attributes throughout."
+        )
+        candidate = (
+            "subject_definitions:\n"
+            "<Subject 1>: (Picture 1): Superman in his classic blue suit with a red cape and the yellow 'S' shield, "
+            "expressing intense grief and burgeoning rage.\n"
+            "<Subject 2>: (Picture 1): Lois Lane, with long wavy hair, wearing a white maternity dress, appearing limp "
+            "and lifeless in space.\n"
+            "<Subject 3>: The void of space above the curved horizon of Earth, with clouds and distant stars visible.\n"
+            "<Picture 1>: sole visual reference for all reusable visible content and scene attributes; picture count "
+            "does not determine semantic Subject count.\n\n"
+            "summary:\n"
+            "[reference generation] The scene depicts Superman holding the lifeless Lois Lane in the orbit of Earth, "
+            "overcome by guilt and grief before transitioning into a furious, high-speed descent back to Earth.\n\n"
+            "retention_analysis:\n"
+            "<Subject 1>: fully_preserved - Superman's appearance and emotional state are maintained from Picture 1.\n"
+            "<Subject 2>: fully_preserved - Lois Lane's appearance and white dress are maintained from Picture 1.\n"
+            "<Subject 3>: fully_preserved - The space environment and Earth horizon are consistent with Picture 1.\n"
+            "<Picture 1>: attribute_transfer - sole visual reference for all reusable visible content and scene "
+            "attributes; picture count does not determine semantic Subject count.\n\n"
+            "detailed_description:\n"
+            "The visual style is cinematic with high-contrast lighting, utilizing deep shadows of space and the "
+            "brilliant glow from the Earth's atmosphere. [Shot 1] In the silent void of space, <Subject 1> holds the "
+            "limp <Subject 2> in his arms; <Subject 1>'s face is contorted in silent anguish as he looks down at "
+            "<Subject 2>, whose white dress drifts slightly in zero-gravity. The camera performs a slow, tragic orbit "
+            "around the pair, capturing their isolation against the vast, curved Earth below. [Shot 2] At 00:05.000, "
+            "the shot cuts to: <Subject 1>'s expression shifts from sobbing to a fierce snarl; he releases <Subject 2> "
+            "and ignites toward the camera. The camera executes a rapid tracking shot following him as he transforms "
+            "into a blurred streak of blue and red energy, creating heavy motion blur as he breaks into the upper "
+            "atmosphere.\n\n"
+            "overall_soundscape:\n"
+            "The low, rhythmic hum of space vacuum, followed by the sudden sonic boom and rushing roar of air friction "
+            "as Superman enters the atmosphere.\n\n"
+            "non_diegetic_music:\n"
+            "A dramatic, orchestral score starting with somber, mourn cello notes building into a fast, aggressive "
+            "percussion and brass crescendo as he descends."
+        )
+
+        def live_reasons(prompt: str) -> list[str]:
+            return self.nodes._minimax_h3_ref2va_validation_reasons(
+                prompt,
+                10.0,
+                user_prompt,
+                "auto_scene_audio",
+                20_000,
+                manifest,
+                "auto",
+                "auto",
+                2,
+                "",
+                0,
+            )
+
+        self.assertEqual(
+            live_reasons(candidate),
+            ["minimax_h3_ref_subject_usage_invalid"],
+        )
+
+        repaired = self.nodes._repair_minimax_h3_ref2va_structure(
+            candidate,
+            user_prompt,
+            manifest,
+            10.0,
+        )
+
+        repaired_sections = self.nodes._minimax_h3_ref_sections(repaired)
+        self.assertIsNotNone(repaired_sections)
+        self.assertIn(
+            "[Shot 1] The setting is <Subject 3> as defined above. In the silent void of space",
+            repaired_sections["detailed_description"],
+        )
+        self.assertEqual(live_reasons(repaired), [])
+        self.assertEqual(
+            self.nodes._repair_minimax_h3_ref2va_structure(
+                repaired,
+                user_prompt,
+                manifest,
+                10.0,
+            ),
+            repaired,
+        )
+
+    def test_multiple_implicit_environment_subjects_remain_fail_closed(self) -> None:
+        sections = self.nodes._minimax_h3_ref_sections(self.valid_prompt())
+        self.assertIsNotNone(sections)
+        sections = copy.deepcopy(sections)
+        sections["subject_definitions"] = sections["subject_definitions"].replace(
+            "<Audio 1>:",
+            "<Subject 2>: The minimalist tiled room environment with deep shadows and hard side lighting.\n"
+            "<Subject 3>: A separate exterior city location under blue evening light and drifting fog.\n"
+            "<Audio 1>:",
+            1,
+        )
+        sections["retention_analysis"] = sections["retention_analysis"].replace(
+            "<Audio 1>:",
+            "<Subject 2>: fully_preserved - The tiled room and hard side lighting remain stable.\n"
+            "<Subject 3>: fully_preserved - The city exterior and blue evening fog remain stable.\n"
+            "<Audio 1>:",
+            1,
+        )
+        candidate = self.nodes._rebuild_minimax_h3_ref_prompt(sections)
+
+        repaired = self.nodes._repair_minimax_h3_ref2va_structure(
+            candidate,
+            self.user_prompt(),
+            self.manifest(),
+            15.0,
+        )
+
+        repaired_sections = self.nodes._minimax_h3_ref_sections(repaired)
+        self.assertIsNotNone(repaired_sections)
+        self.assertNotIn("<Subject 2>", repaired_sections["detailed_description"])
+        self.assertNotIn("<Subject 3>", repaired_sections["detailed_description"])
+        self.assertIn("minimax_h3_ref_subject_usage_invalid", self.reasons(repaired))
+
+    def test_implicit_style_subject_is_not_recast_as_the_setting(self) -> None:
+        sections = self.nodes._minimax_h3_ref_sections(self.valid_prompt())
+        self.assertIsNotNone(sections)
+        sections = copy.deepcopy(sections)
+        sections["subject_definitions"] = sections["subject_definitions"].replace(
+            "<Audio 1>:",
+            "<Subject 2>: A visual style palette with sharp film grain and hard monochrome lighting.\n"
+            "<Audio 1>:",
+            1,
+        )
+        sections["retention_analysis"] = sections["retention_analysis"].replace(
+            "<Audio 1>:",
+            "<Subject 2>: fully_preserved - The visual style, palette, film grain, and lighting remain stable.\n"
+            "<Audio 1>:",
+            1,
+        )
+        candidate = self.nodes._rebuild_minimax_h3_ref_prompt(sections)
+
+        repaired = self.nodes._repair_minimax_h3_ref2va_structure(
+            candidate,
+            self.user_prompt(),
+            self.manifest(),
+            15.0,
+        )
+
+        repaired_sections = self.nodes._minimax_h3_ref_sections(repaired)
+        self.assertIsNotNone(repaired_sections)
+        self.assertNotIn("<Subject 2>", repaired_sections["detailed_description"])
+        self.assertIn("minimax_h3_ref_subject_usage_invalid", self.reasons(repaired))
+
     def test_salvage_keeps_locked_audio_as_fully_copy(self) -> None:
         sections = self.nodes._minimax_h3_ref_sections(self.valid_prompt())
         self.assertIsNotNone(sections)

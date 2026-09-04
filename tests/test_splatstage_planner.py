@@ -34,6 +34,7 @@ EXPERIMENTAL_NODE_IDS = {
     "DiffusionGemmaSplatStageEfficientPlanner",
 }
 OPTIONAL_NODE_IDS = {
+    "DiffusionGemmaH3ReferencePolicy",
     "DiffusionGemmaReferencePrep",
     "DiffusionGemmaH3ReferencePairPrep",
 }

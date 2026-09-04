@@ -439,11 +439,15 @@ class LtxCreativityAndSplitterDiagnosticTests(unittest.TestCase):
             "She takes one measured step while the locked camera remains steady."
         )
         candidate_negative = "extra people, duplicate subject, subtitles"
+        candidate_h3 = (
+            "integrated_multimodal_description: [Shot 1] A locked view holds.\n\n"
+            "overall_soundscape: N/A\n\nnon_diegetic_music: N/A"
+        )
         grounding_reasons = ["visual_grounding_unverified"]
         packet = {
             "ltx_prompt": candidate_ltx,
             "ideogram_prompt": "",
-            "minimax_h3_prompt": "",
+            "minimax_h3_prompt": candidate_h3,
             "negative_prompt": candidate_negative,
             "scene_segments": [],
             "metadata": {
@@ -497,19 +501,113 @@ class LtxCreativityAndSplitterDiagnosticTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            self.nodes.DiffusionGemmaJSONSplitter.RETURN_NAMES[14:16],
-            ("candidate_ltx_prompt", "candidate_negative_prompt"),
+            self.nodes.DiffusionGemmaJSONSplitter.RETURN_NAMES[14:17],
+            (
+                "candidate_ltx_prompt",
+                "candidate_negative_prompt",
+                "candidate_minimax_h3_prompt",
+            ),
         )
         self.assertEqual(
-            self.nodes.DiffusionGemmaJSONSplitter.RETURN_TYPES[14:16],
-            ("STRING", "STRING"),
+            self.nodes.DiffusionGemmaJSONSplitter.RETURN_TYPES[14:17],
+            ("STRING", "STRING", "STRING"),
         )
-        self.assertEqual(len(split), 16)
+        self.assertEqual(len(split), 17)
         self.assertEqual(split[0], "")
         self.assertEqual(split[2], "")
         self.assertFalse(split[12])
         self.assertEqual(split[14], candidate_ltx)
         self.assertEqual(split[15], candidate_negative)
+        self.assertEqual(split[16], "")
+
+        h3_candidate = "integrated_multimodal_description: [Shot 1] incomplete"
+        h3_packet = {
+            "ltx_prompt": "",
+            "ideogram_prompt": "",
+            "minimax_h3_prompt": h3_candidate,
+            "negative_prompt": "",
+            "scene_segments": [],
+            "metadata": {
+                "target_profile": "minimax_h3",
+                "ready_for_generation": False,
+                "blocked_reasons": ["minimax_h3_missing_overall_soundscape"],
+            },
+        }
+        h3_target = self.nodes.TargetProfileConfig(
+            target_profile="minimax_h3",
+            minimax_h3_mode="t2va",
+        )
+        h3_split = self.nodes.DiffusionGemmaJSONSplitter().split(
+            json.dumps(h3_packet),
+            context,
+            h3_target,
+        )
+        self.assertEqual(h3_split[13], "")
+        self.assertEqual(h3_split[16], h3_candidate)
+
+    def test_generation_gate_warn_policy_only_bypasses_h3_validation(self) -> None:
+        gate = self.nodes.DiffusionGemmaGenerationGate()
+        candidate = "A non-empty native MiniMax-H3 prompt candidate."
+        h3_metadata = json.dumps(
+            {
+                "target_profile": "minimax_h3",
+                "blocked_reasons": [
+                    "minimax_h3_cut_transition_invalid",
+                    "minimax_h3_dialogue_speaker_invalid",
+                ],
+            }
+        )
+
+        with self.assertRaises(ValueError):
+            gate.gate(candidate, False, h3_metadata, "strict")
+        self.assertEqual(
+            gate.gate(candidate, False, h3_metadata, "warn_and_continue"),
+            (candidate,),
+        )
+
+        with self.assertRaisesRegex(ValueError, "json_parse_invalid"):
+            gate.gate(
+                candidate,
+                False,
+                json.dumps(
+                    {
+                        "blocked_reasons": [
+                            "minimax_h3_cut_transition_invalid",
+                            "json_parse_invalid",
+                        ]
+                    }
+                ),
+                "warn_and_continue",
+            )
+        with self.assertRaisesRegex(ValueError, "did not pass validation"):
+            gate.gate(
+                "",
+                False,
+                h3_metadata,
+                "warn_and_continue",
+            )
+
+    def test_generation_gate_warn_policy_never_bypasses_strict_grounding(self) -> None:
+        gate = self.nodes.DiffusionGemmaGenerationGate()
+        metadata = {
+            "blocked_reasons": ["minimax_h3_cut_transition_invalid"],
+            "grounding_guard": {
+                "schema": "dg-grounding-report/1",
+                "config": {"mode": "strict"},
+                "analysis_status": "uncertain",
+                "decision": "block",
+                "would_block": True,
+                "grounding_guard_would_block": True,
+                "blocked_reasons": ["visual_grounding_unverified"],
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "Grounding Guard blocked generation"):
+            gate.gate(
+                "A non-empty candidate.",
+                False,
+                json.dumps(metadata),
+                "warn_and_continue",
+            )
 
 
 if __name__ == "__main__":

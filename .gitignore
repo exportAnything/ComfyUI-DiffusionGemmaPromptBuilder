@@ -4,6 +4,7 @@ __pycache__/
 *.log
 .agents/
 .codex/
+.codex_qa/
 .venv/
 venv/
 output/

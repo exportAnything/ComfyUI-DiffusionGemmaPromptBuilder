@@ -125,11 +125,12 @@ MODEL_TYPE = "DG_MODEL_CONFIG"
 MEDIA_TYPE = "DG_MEDIA_CONTEXT"
 CONTEXT_TYPE = "DG_CONTEXT"
 TARGET_PROFILE_TYPE = "DG_TARGET_PROFILE_CONFIG"
+H3_REFERENCE_POLICY_TYPE = "DG_H3_REFERENCE_POLICY_CONFIG"
 GROUNDING_GUARD_TYPE = "DG_GROUNDING_GUARD_CONFIG"
 GROUNDING_TELEMETRY_SCHEMA_VERSION = "dg-denoising-telemetry/1"
 DIRECTOR_RUNTIME_SCHEMA_VERSION = "dg-director-runtime/1"
 DIRECTOR_CACHE_MODE_CHOICES = ["reuse", "refresh", "off"]
-DIRECTOR_EXECUTION_CONTRACT_REVISION = "branch-stable-native-reuse-v16"
+DIRECTOR_EXECUTION_CONTRACT_REVISION = "h3-reference-policy-v18"
 
 DEFAULT_GGUF_MODEL_PATH = r"Z:\models\LLM\diffusiongemma-26B-A4B-it-GGUF\diffusiongemma-26B-A4B-it-Q4_K_M.gguf"
 DEFAULT_GGUF_CLI_PATH = r"C:\tools\llama.cpp-diffusiongemma\build-clang-cuda\bin\llama-diffusion-cli.exe"
@@ -178,6 +179,10 @@ MEDIA_SYNTHESIS_MODE_CHOICES = ["video_recreation", "image_identity_video_contro
 DEFAULT_MASTER_PROMPT = """You are a local ComfyUI prompt architect. Treat the user's text as a content brief: it only needs to say what the video or image should be about. Do not require the user to ask for prompt-writing boilerplate such as detailed subject, background, lighting, camera movement, pacing, composition, or style; infer useful generator-ready detail when it is missing, while preserving every explicit user constraint. Model-specific target rules below override this general expansion rule. Preserve an explicitly requested or evidenced static hold. A conditioned still frame fixes its camera geometry at that instant; it does not by itself prove that the camera remains locked afterward.
 
 Use the user's text, any backend-consumable pixels, and any supplied visual_description to produce final, practical prompts for generation models. If the active backend is metadata-only for image/video, do not pretend you saw pixels; use only the user's text, the visual_description, and factual media metadata. Preserve requested subjects, exact text, composition, motion, style, camera behavior, visual capture language, audio mode, audio guidance, and constraints. In image_identity_video_control workflows, treat a request to replace the video subject with the image subject as a strict identity-and-appearance transfer: face, hair, body type, wardrobe, accessories, styling, and distinguishing traits come from the reference image, while the video contributes pose, action, blocking, depth/canny/edge structure, camera choreography, timing, composition, and scene geometry. Do not copy the control-video subject's wardrobe, hair, face, body type, accessories, or styling into the final prompt unless the user explicitly asks for those video-subject traits. For LTX source-video work, explicitly observe camera choreography before writing the final prompt: first-frame and ending framing, shot size, camera height/angle, camera support or stability, camera path, zoom/dolly/truck/boom/pan/tilt/roll/orbit/rotation, subject-camera relationship, focus behavior, depth/parallax, and visible lens/capture changes. Transcribe observed camera work precisely instead of reducing it to generic phrases like camera movement, zoom out, or pan left. Visual capture language includes exposure level, overexposed or blown highlights, underexposure, flash/direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain/noise, white balance, contrast, dynamic range, and camera angle. Do not describe invisible intent. Faithful mode preserves explicitly requested camera energy. For LTX targets only, that preservation is bounded by the LTX Target Profile's Camera Capability: Stable / base model simplifies unsupported risky camera movement, while Advanced / controlled camera preserves the prior fast or compound choreography policy. Other targets do not inherit this LTX-only capability gate and must follow their own model-specific camera contract. Every prompt field must contain the finished prompt text or finished prompt JSON, never instructions about how to write a prompt. Return only valid JSON with ltx_prompt, ideogram_prompt, minimax_h3_prompt, negative_prompt, scene_segments, and metadata."""
+
+MINIMAX_H3_MASTER_PROMPT = """You are a local ComfyUI MiniMax H3 prompt architect. Treat the user's text as a content brief: it only needs to say what the video should be about. Infer useful generator-ready subject, environment, lighting, camera, motion, pacing, composition, style, and sound detail when it is missing while preserving every explicit user constraint. Preserve an explicitly requested or evidenced static hold. A conditioned still frame fixes its camera geometry at that instant; it does not by itself prove that the camera remains locked afterward.
+
+Use the user's text, any backend-consumable pixels, and any supplied visual_description to produce one final, practical MiniMax H3 prompt. If the active backend is metadata-only, do not pretend you saw pixels; use only the user's text, the visual_description, and factual media metadata. Preserve requested subjects, exact text, composition, motion, style, camera behavior, visual capture language, audio guidance, and constraints. Visual capture language includes exposure level, blown highlights, underexposure, flash or direct light, bloom, halation, lens blur, bokeh, depth of field, focal length impression, perspective compression, lens distortion, motion blur, grain or noise, white balance, contrast, dynamic range, and camera angle. Do not describe invisible intent. The finished prompt must never contain instructions about how to write a prompt. Return only the JSON object requested by the model-facing contract below."""
 
 
 @dataclass
@@ -234,6 +239,15 @@ class TargetProfileConfig:
     ltx_generation_mode: str = "auto"
     ltx_long_horizon_mode: str = "off"
     ltx_camera_capability: str = "stable"
+
+
+@dataclass
+class H3ReferencePolicyConfig:
+    """Host-owned rules for turning connected Ref2VA media into a manifest."""
+
+    layout: str = "auto"
+    custom_manifest: str = ""
+    expected_subject_count: int = 0
 
 
 @dataclass
@@ -1423,7 +1437,11 @@ def _normalize_minimax_h3_prompt(text: str, minimax_h3_mode: str = "t2va") -> st
         # required heading. The line-anchored alias is unambiguous and only
         # changes the field label; its generated music guidance is preserved.
         music_alias_pattern = re.compile(r"(?im)^\s*on[ _-]*diegetic[ _-]*music\s*:")
+        canonical_music_pattern = re.compile(
+            r"(?im)^\s*non[ _-]*diegetic[ _-]*music\s*:"
+        )
         music_alias_matches = list(music_alias_pattern.finditer(prompt))
+        canonical_music_matches = list(canonical_music_pattern.finditer(prompt))
         preceding_heading_positions: list[int] = []
         preceding_headings_are_canonical = True
         for field_name in _MINIMAX_H3_REF_FIELDS[:-1]:
@@ -1432,14 +1450,53 @@ def _normalize_minimax_h3_prompt(text: str, minimax_h3_mode: str = "t2va") -> st
                 preceding_headings_are_canonical = False
                 break
             preceding_heading_positions.append(field_matches[0].start())
-        if (
+        preceding_structure_is_canonical = bool(
             preceding_headings_are_canonical
             and preceding_heading_positions == sorted(preceding_heading_positions)
+        )
+        # A common constrained-decoding miss is a duplicated, empty final music
+        # heading. The first section is complete, so dropping only the empty EOF
+        # duplicate is lossless and avoids sending the same packet through two
+        # expensive model repair attempts.
+        if (
+            preceding_structure_is_canonical
+            and len(canonical_music_matches) == 2
+            and canonical_music_matches[0].start() > preceding_heading_positions[-1]
+            and canonical_music_matches[1].start() > canonical_music_matches[0].start()
+            and prompt[
+                canonical_music_matches[0].end() : canonical_music_matches[1].start()
+            ].strip()
+            and not prompt[canonical_music_matches[1].end() :].strip()
+        ):
+            prompt = prompt[: canonical_music_matches[1].start()].rstrip()
+            canonical_music_matches = list(canonical_music_pattern.finditer(prompt))
+
+        alias_has_nonempty_body = bool(
+            len(music_alias_matches) == 1
+            and (
+                prompt[music_alias_matches[0].end() :].strip()
+                if not canonical_music_matches
+                else music_alias_matches[0].start() < canonical_music_matches[0].start()
+                and prompt[
+                    music_alias_matches[0].end() : canonical_music_matches[0].start()
+                ].strip()
+            )
+        )
+        empty_canonical_footer_after_alias = bool(
+            len(music_alias_matches) == 1
+            and len(canonical_music_matches) == 1
+            and music_alias_matches[0].start() < canonical_music_matches[0].start()
+            and not prompt[canonical_music_matches[0].end() :].strip()
+        )
+        if (
+            preceding_structure_is_canonical
             and len(music_alias_matches) == 1
             and music_alias_matches[0].start() > preceding_heading_positions[-1]
-            and prompt[music_alias_matches[0].end() :].strip()
-            and not re.search(r"(?im)^\s*non[ _-]*diegetic[ _-]*music\s*:", prompt)
+            and alias_has_nonempty_body
+            and (not canonical_music_matches or empty_canonical_footer_after_alias)
         ):
+            if empty_canonical_footer_after_alias:
+                prompt = prompt[: canonical_music_matches[0].start()].rstrip()
             prompt = music_alias_pattern.sub("non_diegetic_music:", prompt, count=1)
         prompt = re.sub(
             r"<\s*(subject|picture|image|video|audio)\s+(\d+)\s*>",
@@ -1718,6 +1775,72 @@ def _repair_minimax_h3_ref_cut_timestamps(
     return repaired
 
 
+def _repair_minimax_h3_timed_cut_openers(timeline: str) -> str:
+    """Canonicalize only timestamp-adjacent H3 cut transport syntax.
+
+    The model-authored shot body remains byte-for-byte intact. When a later
+    shot starts directly with action or camera motion, a neutral cut prefix is
+    inserted so native H3 receives the delimiter its parser requires.
+    """
+
+    repaired = str(timeline or "")
+    # The live T2VA failure omitted the comma only before an otherwise
+    # unmistakable smash-cut opener (``At 00:06.000 the smash cuts to``).
+    # Restore punctuation only for that exact transition family; ordinary
+    # timestamp-adjacent prose remains untouched and will still fail closed.
+    repaired = re.sub(
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3})(?!,)"
+        r"(?=\s+(?:the\s+)?(?:a\s+)?smash(?:[- ]+cut|[- ]?cuts?)\s+to\b)",
+        r"\1,",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+    timestamp_prefix = (
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)"
+    )
+    repaired = re.sub(
+        timestamp_prefix
+        + r"the\s+camera\s+smash(?:[- ]+cut|[- ]?cuts?)\s+to\s*:?\s*",
+        r"\1the camera hard cuts to ",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+    repaired = re.sub(
+        timestamp_prefix
+        + r"(?:the\s+)?(?:a\s+)?smash(?:[- ]+cut|[- ]?cuts?)\s+to\s*:?\s*",
+        r"\1the camera hard cuts to ",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+    repaired = re.sub(
+        timestamp_prefix
+        + r"the\s+camera\s+(?:quick|clean)\s+cuts?\s+to\s+",
+        r"\1the camera cuts to ",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+    repaired = re.sub(
+        timestamp_prefix + r"(?:a\s+)?hard\s+cut\s+to\s*:?\s*",
+        r"\1the camera hard cuts to ",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+    repaired = re.sub(
+        timestamp_prefix + r"(?:a\s+)?(?:quick|clean)?\s*cut\s+to\s*:?\s*",
+        r"\1the camera cuts to ",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},)"
+        r"(?!\s*the\s+(?:camera|shot|scene)\s+(?:(?:hard\s+)?cuts|transitions|changes|switches|cross-dissolves|fades|wipes)\s+(?:to|into)\b)"
+        r"(\s*)",
+        r"\1\2the shot cuts to: ",
+        repaired,
+        flags=re.IGNORECASE,
+    )
+
+
 def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: float = 0.0) -> str:
     range_pattern = re.compile(
         r"\[Shot (?P<shot>\d+)\]\s*\(?\s*"
@@ -1858,25 +1981,7 @@ def _repair_minimax_h3_ref_detailed_timeline(detailed: str, duration_seconds: fl
         detailed,
         flags=re.IGNORECASE,
     )
-    detailed = re.sub(
-        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)the\s+camera\s+(?:quick|clean)\s+cuts?\s+to\s+",
-        r"\1the camera cuts to ",
-        detailed,
-        flags=re.IGNORECASE,
-    )
-    detailed = re.sub(
-        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},\s*)(?:a\s+)?(?:quick|hard|clean)?\s*cut\s+to\s+",
-        r"\1the camera cuts to ",
-        detailed,
-        flags=re.IGNORECASE,
-    )
-    detailed = re.sub(
-        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+\d{2,}:\d{2}\.\d{3},)(?!\s*the\s+(?:camera|shot|scene)\s+(?:(?:hard\s+)?cuts|transitions|changes|switches|cross-dissolves|fades|wipes)\s+(?:to|into)\b)(\s*)",
-        r"\1\2the shot cuts to: ",
-        detailed,
-        flags=re.IGNORECASE,
-    )
-    return detailed
+    return _repair_minimax_h3_timed_cut_openers(detailed)
 
 
 def _repair_minimax_h3_ref_subject_timeline_labels(sections: dict[str, str]) -> None:
@@ -1887,14 +1992,30 @@ def _repair_minimax_h3_ref_subject_timeline_labels(sections: dict[str, str]) -> 
 
     retention = sections["retention_analysis"]
     timeline = detailed[shot1_match.start() :]
+    missing_subjects = [
+        (tag, description)
+        for tag, description in _minimax_h3_ref_definition_items(
+            sections["subject_definitions"]
+        )
+        if tag.startswith("<Subject ") and tag not in timeline
+    ]
     repairs: list[tuple[str, str]] = []
-    for tag, description in _minimax_h3_ref_definition_items(sections["subject_definitions"]):
-        if not tag.startswith("<Subject ") or tag in timeline:
-            continue
+    implicit_environment_tag = ""
+    for tag, description in missing_subjects:
+        retention_match = re.search(
+            rf"(?m)^\s*{re.escape(tag)}(?:\s*\([^\n)]*\))?\s*:\s*(?P<body>\S.*)$",
+            retention,
+        )
+        if retention_match is None:
+            return
+        subject_semantics = f"{description} {retention_match.group('body')}"
         if not re.search(
             r"\b(?:environment|landscape|setting|world|location|background|scenery|production design|visual style|palette|"
-            r"lighting|town|city|street|square|field|forest|room|interior|exterior)\b",
-            description,
+            r"lighting|town|city|street|square|field|forest|room|interior|exterior)\b|"
+            r"^\s*(?:the\s+|an?\s+)?(?:void\s+of\s+space|(?:outer|deep)\s+space|"
+            r"(?:curved\s+)?horizon\s+of\s+(?:the\s+)?earth|earth(?:['’]s)?\s+(?:curved\s+)?(?:horizon|curve)|"
+            r"(?:orbital|planetary)\s+(?:space|vista|scene)|starfield|starscape|night\s+sky)\b",
+            subject_semantics,
             flags=re.IGNORECASE,
         ) or re.search(
             r"\b(?:person|character|courier|protagonist|antagonist|creature|performer|actor|man|woman|boy|girl|animal|monster)\b",
@@ -1903,14 +2024,40 @@ def _repair_minimax_h3_ref_subject_timeline_labels(sections: dict[str, str]) -> 
         ):
             return
         source_tags = _minimax_h3_reference_tags(description)
-        if tag not in retention or len(source_tags) != 1 or source_tags[0] not in timeline:
-            return
-        repairs.append((tag, source_tags[0]))
+        if len(source_tags) == 1 and source_tags[0] in timeline:
+            repairs.append((tag, source_tags[0]))
+            continue
+        if (
+            len(missing_subjects) == 1
+            and not source_tags
+            and re.search(
+                r"\b(?:environment|landscape|setting|world|location|background|scenery|town|city|street|square|field|"
+                r"forest|room|interior|exterior)\b|"
+                r"^\s*(?:the\s+|an?\s+)?(?:void\s+of\s+space|(?:outer|deep)\s+space|"
+                r"(?:curved\s+)?horizon\s+of\s+(?:the\s+)?earth|earth(?:['’]s)?\s+(?:curved\s+)?(?:horizon|curve)|"
+                r"(?:orbital|planetary)\s+(?:space|vista|scene)|starfield|starscape|night\s+sky)\b",
+                subject_semantics,
+                flags=re.IGNORECASE,
+            )
+        ):
+            implicit_environment_tag = tag
+            continue
+        return
 
-    if not repairs or len({source_tag for _tag, source_tag in repairs}) != len(repairs):
+    if repairs and len({source_tag for _tag, source_tag in repairs}) != len(repairs):
         return
     for tag, source_tag in repairs:
         timeline = timeline.replace(source_tag, f"{tag} (derived from {source_tag})", 1)
+    if implicit_environment_tag:
+        relative_end = shot1_match.end() - shot1_match.start()
+        suffix = timeline[relative_end:]
+        separator = "" if suffix.startswith((" ", "\n")) else " "
+        timeline = (
+            f"{timeline[:relative_end]} The setting is {implicit_environment_tag} as defined above."
+            f"{separator}{suffix}"
+        )
+    if not repairs and not implicit_environment_tag:
+        return
     sections["detailed_description"] = f"{detailed[: shot1_match.start()]}{timeline}"
 
 
@@ -2776,6 +2923,73 @@ def _deterministically_repaired_prompt_packet_json(
     return None, [], False
 
 
+def _repair_single_h3_dialogue_closer_json_escape(
+    raw_output: str,
+    minimax_h3_mode: str,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Remove only an invalid JSON backslash before a native ``</d>`` tag.
+
+    The recovery is limited to the model-facing one-key H3 envelope.  The
+    resulting text must parse as strict JSON with no duplicate or extra packet
+    keys, and its value must already contain a complete canonical H3 prompt.
+    No prompt prose or dialogue delimiter is synthesized.
+    """
+
+    text = str(raw_output or "").strip()
+    if not text:
+        return None, []
+    payload, had_boundary = _extract_delimited_final_payload(text)
+    if had_boundary:
+        text = payload.strip()
+    if not re.match(
+        r'\A\s*\{\s*"minimax_h3_prompt"\s*:',
+        text,
+        flags=re.DOTALL,
+    ):
+        return None, []
+    packet_key_pattern = re.compile(
+        r'"(?:ltx_prompt|ideogram_prompt|minimax_h3_prompt|negative_prompt|scene_segments|metadata|grounding_ledger)"\s*:',
+        flags=re.IGNORECASE,
+    )
+    packet_keys = packet_key_pattern.findall(text)
+    if (
+        len(packet_keys) != 1
+        or not re.fullmatch(
+            r'"minimax_h3_prompt"\s*:',
+            packet_keys[0],
+            flags=re.IGNORECASE,
+        )
+    ):
+        return None, []
+    repaired_text, repair_count = re.subn(
+        r"\\(?=</d>)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if repair_count <= 0:
+        return None, []
+    try:
+        parsed = _strict_prompt_packet_json(repaired_text)
+    except _DuplicatePromptPacketKey:
+        return None, []
+    if (
+        parsed is None
+        or set(parsed) != {"minimax_h3_prompt"}
+        or not isinstance(parsed.get("minimax_h3_prompt"), str)
+        or not _extract_complete_minimax_h3_plain_prompt(
+            parsed["minimax_h3_prompt"],
+            minimax_h3_mode,
+        )
+    ):
+        return None, []
+    repairs = []
+    if had_boundary:
+        repairs.append("removed_final_answer_wrapper")
+    repairs.append(f"removed_invalid_h3_dialogue_closer_json_escape:{repair_count}")
+    return parsed, repairs
+
+
 def _single_paragraph(text: str) -> str:
     return _strip_generation_artifacts(re.sub(r"\s+", " ", (text or "").replace("\n", " ")).strip())
 
@@ -3368,6 +3582,30 @@ def _has_negated_prompt_phrase(text: str, pattern: str) -> bool:
     return False
 
 
+def _minimax_h3_battle_intent_requested(text: str) -> bool:
+    """Return true for combat intent, not compound character/style labels."""
+
+    source = str(text or "")
+    scrubbed = list(source)
+    for match in re.finditer(r"\b(?:battle|fight|duel|combat|clash)\b", source, flags=re.IGNORECASE):
+        before = source[match.start() - 1] if match.start() else ""
+        after = source[match.end()] if match.end() < len(source) else ""
+        descriptor_role = bool(
+            re.match(
+                r"\s+(?:cyborg|robot|android|automaton|armor|armour|suit|gear|form|mode|"
+                r"costume|outfit|design|machine|vehicle|bear)\b",
+                source[match.end() :],
+                flags=re.IGNORECASE,
+            )
+        )
+        if before in "-_/" or after in "-_/" or descriptor_role:
+            scrubbed[match.start() : match.end()] = " " * (match.end() - match.start())
+    return _has_unnegated_prompt_phrase(
+        "".join(scrubbed),
+        r"\b(?:battle|fight|duel|combat|clash)\b",
+    )
+
+
 _MINIMAX_H3_LIVE_ACTION_PATTERN = r"\b(?:live[- ]action|practical\s+(?:film|photography)|photoreal(?:istic|ism)?|realistic\s+film\s+photography)\b"
 _MINIMAX_H3_STOP_MOTION_PATTERN = r"\b(?:stop[- ]motion|claymation|clay[- ]animation|puppet[- ]animation)\b"
 _MINIMAX_H3_3D_ANIMATION_PATTERN = r"\b(?:3[ -]?d(?:\s+(?:cg|cgi|animation|animated|render(?:ed|ing)?))?|cgi?(?:[- ](?:animated|animation|render(?:ed|ing)?))?|computer[- ](?:animated|generated)|cg[- ]animation)\b"
@@ -3888,6 +4126,16 @@ _MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 
+_MINIMAX_H3_DIALOGUE_LANG_ATTRIBUTE_OPEN_PATTERN = re.compile(
+    r"<\s*d\s+lang\s*=\s*(?P<quote>['\"])(?P<language>[A-Za-z][A-Za-z -]{0,31})(?P=quote)\s*>",
+    flags=re.IGNORECASE,
+)
+
+_MINIMAX_H3_DIALOGUE_DUPLICATE_PREFIX_CLOSE_PATTERN = re.compile(
+    r"<\s*/\s*<\s*/\s*d\s*>",
+    flags=re.IGNORECASE,
+)
+
 
 def _minimax_h3_timeline_bounds(
     prompt_text: Any,
@@ -3908,6 +4156,197 @@ def _minimax_h3_timeline_bounds(
     return opening.end(), opening.end() + closing.start()
 
 
+def _repair_minimax_h3_t2va_contract_transport(
+    prompt_text: Any,
+    minimax_h3_mode: Any,
+) -> tuple[str, list[str]]:
+    """Repair deterministic T2VA syntax without rewriting creative content.
+
+    Repairs are deliberately limited to the integrated shot timeline: native
+    cut delimiters, the common ``<d>English>`` bracket loss, and unambiguous
+    speaker placeholders such as ``(Sx: Girl)``. Ambiguous speaker mappings
+    are left untouched for the validator (or a permissive generation gate).
+    """
+
+    prompt = str(prompt_text or "")
+    if _normalize_minimax_h3_mode(minimax_h3_mode) != "t2va":
+        return prompt, []
+    bounds = _minimax_h3_timeline_bounds(prompt, "t2va")
+    if bounds is None:
+        return prompt, []
+    timeline_start, timeline_end = bounds
+    original_timeline = prompt[timeline_start:timeline_end]
+    timeline = re.sub(
+        r"(\[Shot (?:[2-9]|[1-9]\d+)\]\s+At\s+)([0-5]?\d):(\d{3})(?=\s*,)",
+        lambda match: f"{match.group(1)}00:{int(match.group(2)):02d}.{match.group(3)}",
+        original_timeline,
+        flags=re.IGNORECASE,
+    )
+    repairs: list[str] = []
+    if timeline != original_timeline:
+        repairs.append("canonicalized_timed_cut_timestamps")
+    timeline_before_cut_openers = timeline
+    timeline = _repair_minimax_h3_timed_cut_openers(timeline)
+    if timeline != timeline_before_cut_openers:
+        repairs.append("canonicalized_timed_cut_openers")
+
+    # DiffusionGemma occasionally drops only the square brackets around the
+    # language label. Repair all such blocks transactionally; nested,
+    # unbalanced, empty, or cross-shot markup is not guessed at.
+    literal_tags = list(re.finditer(r"</?d>", timeline, flags=re.IGNORECASE))
+    language_replacements: list[tuple[int, int, str]] = []
+    language_structure_valid = True
+    open_tag: re.Match[str] | None = None
+    for tag in literal_tags:
+        closing = bool(re.fullmatch(r"</d>", tag.group(0), flags=re.IGNORECASE))
+        if not closing:
+            if open_tag is not None:
+                language_structure_valid = False
+                break
+            open_tag = tag
+            continue
+        if open_tag is None:
+            language_structure_valid = False
+            break
+        between = timeline[open_tag.end() : tag.start()]
+        if "[Shot " in between or not between.strip():
+            language_structure_valid = False
+            break
+        if not re.match(r"[ \t]*\[[^\]\n]+\]\s*\S", between):
+            malformed = re.match(
+                r"(?P<leading>[ \t]*)(?P<language>[A-Za-z][A-Za-z -]{0,31})>(?=\s*\S)",
+                between,
+            )
+            if malformed is None:
+                language_structure_valid = False
+                break
+            language_replacements.append(
+                (
+                    open_tag.end(),
+                    open_tag.end() + malformed.end(),
+                    f"{malformed.group('leading')}[{malformed.group('language')}]",
+                )
+            )
+        open_tag = None
+    if open_tag is not None:
+        language_structure_valid = False
+    if language_structure_valid and language_replacements:
+        for start, end, replacement in sorted(language_replacements, reverse=True):
+            timeline = timeline[:start] + replacement + timeline[end:]
+        repairs.append("restored_dialogue_language_brackets")
+
+    # Resolve only cues that are actually associated with a canonical dialogue
+    # block. Stable labels receive stable numeric IDs; existing IDs are
+    # reserved. A transaction with more than one valid interpretation is left
+    # wholly unchanged.
+    dialogue_blocks = list(
+        re.finditer(
+            r"<d>\[[^\]\n]+\]\s*\S(?:(?!</?d>|\[Shot \d+\]).)*?</d>",
+            timeline,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+    )
+    speaker_pattern = re.compile(
+        r"\(\s*S(?P<speaker>[1-9]\d*|x)"
+        r"(?:\s*[-:]\s*(?P<label>[^()\r\n]{1,64}?))?\s*\)",
+        flags=re.IGNORECASE,
+    )
+    selected_cues: dict[tuple[int, int], re.Match[str]] = {}
+    for dialogue in dialogue_blocks:
+        shot_markers = list(
+            re.finditer(r"\[Shot \d+\]", timeline[: dialogue.start()], flags=re.IGNORECASE)
+        )
+        shot_start = shot_markers[-1].end() if shot_markers else 0
+        window_start = max(shot_start, dialogue.start() - 500)
+        cues = [
+            cue
+            for cue in speaker_pattern.finditer(timeline, window_start, dialogue.start())
+            if not any(
+                block.start() <= cue.start() < block.end()
+                for block in dialogue_blocks
+            )
+        ]
+        if cues:
+            cue = cues[-1]
+            selected_cues[(cue.start(), cue.end())] = cue
+
+    numeric_ids: set[int] = set()
+    unlabeled_numeric_ids: set[int] = set()
+    label_to_id: dict[str, int] = {}
+    id_to_label: dict[int, str] = {}
+    placeholder_labels: list[str] = []
+    bare_placeholders: list[re.Match[str]] = []
+    speaker_mapping_valid = True
+    for cue in selected_cues.values():
+        speaker = cue.group("speaker").casefold()
+        label = " ".join(str(cue.group("label") or "").split())
+        label_key = label.casefold()
+        if speaker != "x":
+            speaker_id = int(speaker)
+            numeric_ids.add(speaker_id)
+            if not label_key:
+                unlabeled_numeric_ids.add(speaker_id)
+                continue
+            if (
+                (label_key in label_to_id and label_to_id[label_key] != speaker_id)
+                or (speaker_id in id_to_label and id_to_label[speaker_id] != label_key)
+            ):
+                speaker_mapping_valid = False
+                break
+            label_to_id[label_key] = speaker_id
+            id_to_label[speaker_id] = label_key
+        elif label_key:
+            placeholder_labels.append(label_key)
+        else:
+            bare_placeholders.append(cue)
+
+    unresolved_labels = [
+        label for label in dict.fromkeys(placeholder_labels) if label not in label_to_id
+    ]
+    if unresolved_labels and unlabeled_numeric_ids:
+        speaker_mapping_valid = False
+    if speaker_mapping_valid:
+        next_id = 1
+        for label in unresolved_labels:
+            while next_id in numeric_ids:
+                next_id += 1
+            label_to_id[label] = next_id
+            id_to_label[next_id] = label
+            numeric_ids.add(next_id)
+            next_id += 1
+        possible_ids = set(numeric_ids)
+        if bare_placeholders and not possible_ids:
+            if len(bare_placeholders) == 1:
+                possible_ids = {1}
+                numeric_ids.add(1)
+            else:
+                speaker_mapping_valid = False
+        if bare_placeholders and len(possible_ids) != 1:
+            speaker_mapping_valid = False
+
+    cue_replacements: list[tuple[int, int, str]] = []
+    if speaker_mapping_valid:
+        sole_id = next(iter(numeric_ids)) if len(numeric_ids) == 1 else None
+        for cue in selected_cues.values():
+            speaker = cue.group("speaker").casefold()
+            label = " ".join(str(cue.group("label") or "").split()).casefold()
+            if speaker == "x":
+                speaker_id = label_to_id.get(label) if label else sole_id
+            else:
+                speaker_id = int(speaker)
+            if speaker_id is not None and cue.group(0) != f"(S{speaker_id})":
+                cue_replacements.append((cue.start(), cue.end(), f"(S{speaker_id})"))
+        if cue_replacements:
+            for start, end, replacement in sorted(cue_replacements, reverse=True):
+                timeline = timeline[:start] + replacement + timeline[end:]
+            repairs.append("canonicalized_dialogue_speaker_ids")
+
+    repaired = prompt[:timeline_start] + timeline + prompt[timeline_end:]
+    if repaired == prompt:
+        return prompt, []
+    return repaired, list(dict.fromkeys(repairs))
+
+
 def _repair_minimax_h3_dialogue_transport(
     prompt_text: Any,
     minimax_h3_mode: Any,
@@ -3925,12 +4364,40 @@ def _repair_minimax_h3_dialogue_transport(
         return prompt, []
     timeline_start, timeline_end = bounds
     timeline = prompt[timeline_start:timeline_end]
+    repairs: list[str] = []
+
+    # A recurring DiffusionGemma transport error emits HTML-style language
+    # attributes and an extra ``</`` before the closer. Accept only the exact,
+    # single-attribute shape and a conservative language token. The existing
+    # transactional tag parser below still rejects orphaned, nested, or
+    # cross-shot blocks, so these substitutions never rescue ambiguous markup.
+    attribute_openers = list(
+        _MINIMAX_H3_DIALOGUE_LANG_ATTRIBUTE_OPEN_PATTERN.finditer(timeline)
+    )
+    if any(
+        re.match(r"[ \t]*\[[^\]\n]+\]", timeline[opener.end() :])
+        for opener in attribute_openers
+    ):
+        return prompt, []
+    if attribute_openers:
+        timeline = _MINIMAX_H3_DIALOGUE_LANG_ATTRIBUTE_OPEN_PATTERN.sub(
+            lambda match: f"<d>[{' '.join(match.group('language').split())}]",
+            timeline,
+        )
+        repairs.append("canonicalized_dialogue_language_attribute")
+
+    if _MINIMAX_H3_DIALOGUE_DUPLICATE_PREFIX_CLOSE_PATTERN.search(timeline):
+        timeline = _MINIMAX_H3_DIALOGUE_DUPLICATE_PREFIX_CLOSE_PATTERN.sub(
+            "</d>",
+            timeline,
+        )
+        repairs.append("canonicalized_dialogue_duplicate_prefix_close")
+
     tokens = list(_MINIMAX_H3_DIALOGUE_TAGLIKE_PATTERN.finditer(timeline))
     if not tokens:
         return prompt, []
 
     output: list[str] = []
-    repairs: list[str] = []
     cursor = 0
     block_open = False
     for token in tokens:
@@ -3989,6 +4456,18 @@ def _repair_minimax_h3_dialogue_transport(
         return prompt, []
     output.append(timeline[cursor:])
     repaired_timeline = "".join(output)
+    if repairs:
+        open_count = repaired_timeline.count("<d>")
+        close_count = repaired_timeline.count("</d>")
+        valid_blocks = len(
+            re.findall(
+                r"<d>\[[^\]\n]+\]\s*\S(?:(?!</?d>|\[Shot \d+\]).)*?</d>",
+                repaired_timeline,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+        )
+        if not open_count or open_count != close_count or valid_blocks != open_count:
+            return prompt, []
     repaired = prompt[:timeline_start] + repaired_timeline + prompt[timeline_end:]
     if repaired == prompt:
         return prompt, []
@@ -4034,9 +4513,9 @@ def _minimax_h3_dialogue_instruction(
         )
         speaker_pattern = (
             "A locked medium shot holds on <Subject 1> (S1) as they look up and say with quiet awe: <d>[English] The clouds are moving.</d> Their lips close. "
-            "For Ref2VA, repeat an adjacent '<Subject N> (Sx)' pair in the same shot before every spoken block, even when that Subject was named earlier. "
+            "For Ref2VA, repeat an adjacent '<Subject N> (S1)' pair (using S2, S3, and so on for additional speakers) in the same shot before every spoken block, even when that Subject was named earlier. "
             "Keep a stable one-to-one mapping: the same Subject always uses the same S ID and an S ID never belongs to another Subject. "
-            "Never use a bare (Sx) after multiple Subject tags."
+            "Never output the literal placeholder (Sx), and never use a bare numbered cue after multiple Subject tags."
             if ref2va
             else (
                 "A locked medium shot holds (S1) as they look up and say with quiet awe: "
@@ -4046,7 +4525,7 @@ def _minimax_h3_dialogue_instruction(
         return (
             f"Dialogue is mandatory and explicitly authorized by the Target Profile. Write exactly {count} complete spoken {noun}, "
             f"each inside an existing camera-defined shot. Follow this complete pattern: {speaker_pattern} "
-            f"The speaker ID stays outside the tags; only [Language] and the spoken words belong inside. Never write <d>[S1], ordinary quoted speech, "
+            f"The speaker ID stays outside the tags; only [Language] and the spoken words belong inside. Use literal numbered cues such as (S1) and (S2), never the placeholder (Sx) or a role/name suffix inside the cue. Never write <d>[S1], ordinary quoted speech, "
             f"or delivery directions inside <d>. The final prompt must contain exactly {count} literal <d> openers and {count} literal </d> closers.{guidance_instruction} "
             "Plan the spoken timeline before camera choreography; dialogue completeness takes priority over decorative camera coverage or a descriptive "
             "word-count target. Reserve enough uninterrupted time for every line, prefer a locked or gently moving "
@@ -4065,11 +4544,11 @@ def _minimax_h3_dialogue_instruction(
         else ""
     )
     speaker_rule = (
-        "For Ref2VA, preserve exact requested speech with the speaking <Subject N> and its stable (Sx) cue repeated together in the same shot before each "
-        "<d>[Language] spoken words</d> block; never use a bare speaker cue after multiple Subject tags."
+        "For Ref2VA, preserve exact requested speech with the speaking <Subject N> and its stable numbered cue such as (S1) repeated together in the same shot before each "
+        "<d>[Language] spoken words</d> block; never output literal (Sx) or use a bare speaker cue after multiple Subject tags."
         if ref2va
         else (
-            "Preserve exact requested speech with a stable (Sx) cue in the same shot before each "
+            "Preserve exact requested speech with a stable numbered cue such as (S1) in the same shot before each "
             "<d>[Language] spoken words</d> block."
         )
     )
@@ -4831,7 +5310,7 @@ def _build_minimax_h3_ref2va_contract_patch_prompt(
         "You are a surgical MiniMax H3 Ref2VA contract patch compiler. The storyboard is immutable. Return one strict JSON object and nothing else. "
         "Do not rewrite any shot, timestamp, camera/action text, dialogue words or tags, soundscape, music, or provenance. "
         "Only when minimax_h3_ref_subject_definition_invalid is listed, provide one definition-selection record for every used Subject tag using verified fact IDs and declared source tags; the host copies the exact verified claims. Otherwise subject_definitions must be an empty array and the host preserves that section byte-for-byte. "
-        "Only when minimax_h3_dialogue_speaker_invalid is listed, provide one record for every listed dialogue block missing a speaker cue. The selected Subject must be the sole Subject tag before that block in the same shot; the host derives the stable speaker ID and inserts only its canonical (Sx) cue. Otherwise dialogue_speakers must be an empty array. "
+        "Only when minimax_h3_dialogue_speaker_invalid is listed, provide one record for every listed dialogue block missing a speaker cue. The selected Subject must be the sole Subject tag before that block in the same shot; the host derives the stable speaker ID and inserts only its canonical numbered cue such as (S1). Otherwise dialogue_speakers must be an empty array. "
         "Never invent, omit, or renumber a Subject, asset, fact, shot, or dialogue block. Use every root and record key exactly once and add no extra keys.\n"
         f"Failures to repair: {_json_dumps(failure_reasons)}\n"
         f"Creative brief: {str(user_prompt or '').strip()}\n"
@@ -5320,6 +5799,43 @@ def _minimax_h3_ref2va_validation_reasons(
     definition_items = _minimax_h3_ref_definition_items(subject_definitions)
     defined_item_tags = [tag for tag, _description in definition_items]
     defined_subjects = [tag for tag in defined_item_tags if tag.startswith("<Subject ")]
+    definition_map = {tag: description for tag, description in definition_items}
+    manifest_role_map = {tag: description for tag, description in manifest_definitions}
+    picture_2_role = manifest_role_map.get("<Picture 2>", "")
+    multi_entity_contact_sheet = bool(
+        re.search(r"\bmulti[- ]entity contact sheet\b", picture_2_role, flags=re.IGNORECASE)
+    )
+    same_subject_contact_sheet = bool(
+        re.search(r"\bsame[- ]subject contact sheet\b", picture_2_role, flags=re.IGNORECASE)
+    )
+    if multi_entity_contact_sheet:
+        primary_definition = definition_map.get("<Subject 1>", "")
+        secondary_definitions = [
+            description
+            for tag, description in definition_items
+            if tag.startswith("<Subject ") and tag != "<Subject 1>"
+        ]
+        if (
+            "<Picture 1>" not in primary_definition
+            or "<Picture 2>" in primary_definition
+            or not secondary_definitions
+            or any(
+                "<Picture 2>" not in description or "<Picture 1>" in description
+                for description in secondary_definitions
+            )
+        ):
+            reasons.append("minimax_h3_ref_contact_sheet_subject_source_invalid")
+    elif same_subject_contact_sheet:
+        primary_definition = definition_map.get("<Subject 1>", "")
+        if not all(tag in primary_definition for tag in ("<Picture 1>", "<Picture 2>")):
+            reasons.append("minimax_h3_ref_contact_sheet_subject_source_invalid")
+    if (multi_entity_contact_sheet or same_subject_contact_sheet) and re.search(
+        r"\b(?:contact[- ]sheet|reference[- ]sheet|collage|thumbnail\s+cells?|"
+        r"(?:sheet|image)\s+grid|grid\s+(?:layout|cells?)|panel\s+seams?|sheet\s+borders?)\b",
+        detailed,
+        flags=re.IGNORECASE,
+    ):
+        reasons.append("minimax_h3_ref_contact_sheet_layout_transfer_invalid")
     expected_subject_count = _normalize_minimax_h3_expected_subject_count(
         minimax_h3_expected_subject_count
     )
@@ -5595,7 +6111,7 @@ def _minimax_h3_prompt_validation_reasons(
             flags=re.IGNORECASE,
         ):
             reasons.append("minimax_h3_unresolved_final_state")
-        if _has_unnegated_prompt_phrase(user_prompt, r"\b(?:battle|fight|duel|combat|clash)\b") and not re.search(
+        if _minimax_h3_battle_intent_requested(user_prompt) and not re.search(
             r"\b(?:knock(?:s|ed|ing)?(?:\s+back(?:ward)?)?|throw(?:s|n|ing)?(?:\s+back(?:ward)?)?|recoil(?:s|ed|ing)?|"
             r"stagger(?:s|ed|ing)?|stumbl(?:es|ed|ing)|skids?|skidd(?:ing|ed)|slides? back|slid back|falls?|fell|collapses?|"
             r"blocks?|blocked|dodges?|dodged|evades?|evaded|deflects?|deflected|absorbs?|absorbed|counters?|countered|"
@@ -6538,6 +7054,78 @@ def _target_context(
     }
 
 
+def _model_visible_target_controls(
+    controls: dict[str, Any],
+    target_profile: str,
+) -> dict[str, Any]:
+    """Project shared host controls down to the selected model target."""
+
+    profile = _normalize_target_profile(target_profile)
+    if profile == "minimax_h3":
+        common_keys = {
+            "target_duration_seconds",
+            "creativity_mode",
+            "creative_strength",
+        }
+        projected = {
+            key: copy.deepcopy(value)
+            for key, value in controls.items()
+            if key in common_keys or key.startswith("minimax_h3_")
+        }
+        projected["exclusion_mode"] = copy.deepcopy(
+            controls.get("negative_prompt_mode", "auto")
+        )
+        projected["exclusion_guidance"] = copy.deepcopy(
+            controls.get("negative_prompt_guidance", "")
+        )
+        return projected
+    if profile == "ideogram4":
+        return {
+            key: copy.deepcopy(value)
+            for key, value in controls.items()
+            if not key.startswith(("ltx_", "ltx25_", "minimax_h3_"))
+        }
+    return {
+        key: copy.deepcopy(value)
+        for key, value in controls.items()
+        if not key.startswith(("ideogram_", "minimax_h3_"))
+    }
+
+
+def _model_visible_media_metadata(
+    media_metadata: dict[str, Any],
+    target_profile: str,
+) -> dict[str, Any]:
+    """Keep inactive-target implementation data out of the model prompt."""
+
+    profile = _normalize_target_profile(target_profile)
+    hidden_prefixes: tuple[str, ...]
+    if profile == "minimax_h3":
+        hidden_prefixes = ("ltx_", "ltx25_", "ideogram_")
+    elif profile == "ideogram4":
+        hidden_prefixes = ("ltx_", "ltx25_", "minimax_h3_")
+    else:
+        hidden_prefixes = ("ideogram_", "minimax_h3_")
+    return {
+        key: copy.deepcopy(value)
+        for key, value in media_metadata.items()
+        if not key.startswith(hidden_prefixes)
+    }
+
+
+def _model_visible_master_prompt(master_prompt: str, target_profile: str) -> str:
+    """Replace the bundled all-target preamble for an H3-only request."""
+
+    value = str(master_prompt or "").strip()
+    if _normalize_target_profile(target_profile) != "minimax_h3":
+        return value
+    default = DEFAULT_MASTER_PROMPT.strip()
+    if value.startswith(default):
+        suffix = value[len(default) :]
+        return f"{MINIMAX_H3_MASTER_PROMPT.strip()}{suffix}"
+    return value
+
+
 def _normalize_creativity_mode(creativity_mode: str) -> str:
     value = (creativity_mode or "").strip().lower().replace("-", "_").replace(" ", "_")
     if value in {"faithful", "editorial", "cinematic", "concept_art", "wild"}:
@@ -6968,21 +7556,207 @@ def _normalize_minimax_h3_mode(mode: str) -> str:
     return "t2va"
 
 
+_MINIMAX_H3_REFERENCE_POLICY_SCHEMA = "dg-h3-reference-policy/1"
+_MINIMAX_H3_REFERENCE_POLICY_CHOICES = (
+    "Auto (recommended)",
+    "One picture - all visual attributes",
+    "Primary subject + environment/style",
+    "Primary subject + same-subject contact sheet",
+    "Primary subject + supporting subjects/objects contact sheet",
+    "Ordered independent subjects/objects",
+    "Custom manifest",
+)
+
+_MINIMAX_H3_ONE_PICTURE_MANIFEST = (
+    "<Picture 1>: [dg:identity,appearance,object,count,color,environment,lighting,composition] "
+    "sole visual reference for all reusable visible content and scene attributes; picture count does not determine semantic Subject count."
+)
+_MINIMAX_H3_SUBJECT_ENVIRONMENT_MANIFEST = (
+    "<Picture 1>: [dg:identity,appearance,color] protagonist identity, face, body, silhouette, colors, wardrobe, "
+    "accessories, and distinguishing traits; preserve exactly across every shot; this is a full-sequence reference, "
+    "not a first or last frame.\n"
+    "<Picture 2>: [dg:environment,lighting,color,composition] environment, production design, palette, lighting, "
+    "composition, and visual style; do not copy any pictured person or creature identity; this is a full-sequence "
+    "reference, not a keyframe."
+)
+_MINIMAX_H3_SAME_SUBJECT_CONTACT_SHEET_MANIFEST = (
+    "<Picture 1>: [dg:identity,appearance,object,count,color] sole authority for the primary <Subject 1> identity, "
+    "body, wardrobe, accessories, colors, and distinguishing design; preserve it consistently across the sequence.\n"
+    "<Picture 2>: [dg:identity,appearance,object,color] one same-subject contact sheet containing alternate views or "
+    "details of that same primary <Subject 1>; use every panel only as corroborating identity and appearance evidence. "
+    "Multiple views remain one semantic Subject. Never reproduce the sheet grid, cells, panel seams, borders, labels, "
+    "backgrounds, repeated poses, or layout in the generated scene."
+)
+_MINIMAX_H3_MULTI_ENTITY_CONTACT_SHEET_MANIFEST = (
+    "<Picture 1>: [dg:identity,appearance,object,count,color] sole authority for the primary <Subject 1> identity, "
+    "body, wardrobe, accessories, colors, and distinguishing design; preserve it consistently across the sequence.\n"
+    "<Picture 2>: [dg:identity,appearance,object,count,color] one multi-entity contact sheet containing independently "
+    "selectable supporting people, creatures, or hero objects named in the brief. Create one semantic <Subject N> for "
+    "each distinct referenced entity actually requested in the video and cite <Picture 2> in every such definition. "
+    "Multiple views of one entity remain one Subject. Never transfer the sheet grid, cells, panel seams, borders, labels, "
+    "backgrounds, repeated poses, layout, or blended traits between entities."
+)
+
+
 _MINIMAX_H3_REFERENCE_MANIFEST_PRESETS = {
     "custom": "",
-    "1 image - all visual attributes": (
-        "<Picture 1>: [dg:identity,appearance,color,environment,lighting,composition] "
-        "sole visual reference for all reusable visible content and scene attributes; picture count does not determine semantic Subject count."
-    ),
-    "2 images - subject + environment/style": (
-        "<Picture 1>: [dg:identity,appearance,color] protagonist identity, face, body, silhouette, colors, wardrobe, "
-        "accessories, and distinguishing traits; preserve exactly across every shot; this is a full-sequence reference, "
-        "not a first or last frame.\n"
-        "<Picture 2>: [dg:environment,lighting,color,composition] environment, production design, palette, lighting, "
-        "composition, and visual style; do not copy any pictured person or creature identity; this is a full-sequence "
-        "reference, not a keyframe."
-    ),
+    "1 image - all visual attributes": _MINIMAX_H3_ONE_PICTURE_MANIFEST,
+    "2 images - subject + environment/style": _MINIMAX_H3_SUBJECT_ENVIRONMENT_MANIFEST,
+    "2 images - main subject + same-subject contact sheet": _MINIMAX_H3_SAME_SUBJECT_CONTACT_SHEET_MANIFEST,
+    "2 images - main subject + multi-entity contact sheet": _MINIMAX_H3_MULTI_ENTITY_CONTACT_SHEET_MANIFEST,
 }
+
+
+def _normalize_minimax_h3_reference_policy_layout(value: Any) -> str:
+    normalized = re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        str(value if value is not None else "auto").strip().casefold(),
+    ).strip("_")
+    aliases = {
+        "": "auto",
+        "auto": "auto",
+        "auto_recommended": "auto",
+        "one_picture_all_visual_attributes": "one_picture_all_visual_attributes",
+        "1_image_all_visual_attributes": "one_picture_all_visual_attributes",
+        "primary_subject_environment_style": "primary_subject_environment_style",
+        "2_images_subject_environment_style": "primary_subject_environment_style",
+        "primary_subject_same_subject_contact_sheet": "primary_subject_same_subject_contact_sheet",
+        "2_images_main_subject_same_subject_contact_sheet": "primary_subject_same_subject_contact_sheet",
+        "primary_subject_supporting_subjects_objects_contact_sheet": "primary_subject_multi_entity_contact_sheet",
+        "primary_subject_multi_entity_contact_sheet": "primary_subject_multi_entity_contact_sheet",
+        "2_images_main_subject_multi_entity_contact_sheet": "primary_subject_multi_entity_contact_sheet",
+        "ordered_independent_subjects_objects": "ordered_independent_subjects_objects",
+        "custom": "custom_manifest",
+        "custom_manifest": "custom_manifest",
+    }
+    return aliases.get(normalized, "auto")
+
+
+def _h3_reference_policy_config_to_dict(
+    config: H3ReferencePolicyConfig | dict[str, Any] | str | None,
+) -> dict[str, Any]:
+    if isinstance(config, H3ReferencePolicyConfig):
+        data = asdict(config)
+    elif isinstance(config, dict):
+        data = config.copy()
+    elif isinstance(config, str):
+        data = {"layout": config}
+    else:
+        data = {}
+    return {
+        "schema": _MINIMAX_H3_REFERENCE_POLICY_SCHEMA,
+        "layout": _normalize_minimax_h3_reference_policy_layout(data.get("layout", "auto")),
+        "custom_manifest": _normalize_minimax_h3_reference_manifest(
+            str(data.get("custom_manifest", ""))
+        ),
+        "expected_subject_count": _normalize_minimax_h3_expected_subject_count(
+            data.get("expected_subject_count", 0)
+        ),
+    }
+
+
+def _make_h3_reference_policy_config(
+    layout: Any = "auto",
+    custom_manifest: str = "",
+    expected_subject_count: int = 0,
+) -> H3ReferencePolicyConfig:
+    data = _h3_reference_policy_config_to_dict(
+        {
+            "layout": layout,
+            "custom_manifest": custom_manifest,
+            "expected_subject_count": expected_subject_count,
+        }
+    )
+    data.pop("schema", None)
+    return H3ReferencePolicyConfig(**data)
+
+
+def _minimax_h3_reference_policy_manifest(
+    config: H3ReferencePolicyConfig | dict[str, Any] | str | None,
+    picture_count: int,
+    video_count: int = 0,
+) -> str:
+    """Compile a host-owned Ref2VA manifest from an explicit layout and inventory."""
+
+    policy = _h3_reference_policy_config_to_dict(config)
+    layout = policy["layout"]
+    picture_count = max(0, int(picture_count))
+    video_count = max(0, int(video_count))
+    if picture_count > 9 or video_count > 3:
+        raise ValueError(
+            "MiniMax H3 Ref2VA supports at most 9 Picture references and 3 Video references."
+        )
+    if layout == "custom_manifest":
+        manifest = policy["custom_manifest"]
+        if not manifest:
+            raise ValueError(
+                "MiniMax H3 Ref2VA Custom manifest is selected, but the policy node's custom_manifest box is empty."
+            )
+        return manifest
+    if picture_count == 0 and video_count == 0:
+        raise ValueError(
+            "MiniMax H3 Ref2VA has no visual reference in DG_CONTEXT. Connect the same ordered image(s) or video "
+            "to the Context Hub for DiffusionGemma analysis and to the matching native H3 reference sockets."
+        )
+
+    required_picture_counts = {
+        "one_picture_all_visual_attributes": 1,
+        "primary_subject_environment_style": 2,
+        "primary_subject_same_subject_contact_sheet": 2,
+        "primary_subject_multi_entity_contact_sheet": 2,
+    }
+    required_count = required_picture_counts.get(layout)
+    if required_count is not None and picture_count != required_count:
+        contact_note = (
+            " A contact sheet is one Picture asset, so connect the primary image and the contact sheet as two separate images."
+            if "contact_sheet" in layout
+            else ""
+        )
+        raise ValueError(
+            f"MiniMax H3 Ref2VA reference policy '{layout}' requires exactly {required_count} attached Picture "
+            f"reference(s), but DG_CONTEXT contains {picture_count}.{contact_note}"
+        )
+
+    lines: list[str] = []
+    if layout == "one_picture_all_visual_attributes":
+        lines.append(_MINIMAX_H3_ONE_PICTURE_MANIFEST)
+    elif layout == "primary_subject_environment_style":
+        lines.extend(_MINIMAX_H3_SUBJECT_ENVIRONMENT_MANIFEST.splitlines())
+    elif layout == "primary_subject_same_subject_contact_sheet":
+        lines.extend(_MINIMAX_H3_SAME_SUBJECT_CONTACT_SHEET_MANIFEST.splitlines())
+    elif layout == "primary_subject_multi_entity_contact_sheet":
+        lines.extend(_MINIMAX_H3_MULTI_ENTITY_CONTACT_SHEET_MANIFEST.splitlines())
+    elif layout == "ordered_independent_subjects_objects":
+        for ordinal in range(1, picture_count + 1):
+            lines.append(
+                f"<Picture {ordinal}>: [dg:identity,appearance,object,count,color] sole visual authority for ordered "
+                f"independent semantic subject or hero object {ordinal}; preserve its visible identity, geometry, materials, "
+                "colors, and distinguishing traits without blending attributes from another Picture."
+            )
+    elif picture_count == 1:
+        lines.append(_MINIMAX_H3_ONE_PICTURE_MANIFEST)
+    elif picture_count >= 2:
+        lines.append(
+            "<Picture 1>: [dg:identity,appearance,object,count,color] primary subject or hero object identity, body, "
+            "wardrobe, accessories, geometry, colors, and distinguishing traits; preserve consistently across the sequence."
+        )
+        for ordinal in range(2, picture_count + 1):
+            lines.append(
+                f"<Picture {ordinal}>: [dg:identity,appearance,object,count,color,environment,lighting,composition] "
+                "ordered supporting visual reference. Use the user brief to decide whether it supplies a supporting subject, "
+                "hero object, environment, wardrobe, prop, palette, lighting, or composition; transfer only requested content. "
+                "If it is a board or contact sheet, extract requested entities rather than reproducing its grid, panels, labels, "
+                "background, or layout, and never blend traits between distinct items."
+            )
+
+    for ordinal in range(1, video_count + 1):
+        lines.append(
+            f"<Video {ordinal}>: [dg:action,motion,camera,temporal,composition] ordered temporal reference for visible "
+            "action, motion, blocking, camera choreography, composition changes, timing, and continuity; do not override "
+            "Picture-sourced identity or appearance unless the brief explicitly asks for that transfer."
+        )
+    return _normalize_minimax_h3_reference_manifest("\n".join(lines))
 
 
 def _normalize_minimax_h3_reference_manifest(manifest: str) -> str:
@@ -7542,6 +8316,15 @@ def _normalize_thinking_mode(thinking_mode: str) -> str:
     return "auto"
 
 
+def _effective_target_thinking_mode(thinking_mode: str, target_profile: str) -> str:
+    """Use answer-only checkpoint mode for H3 unless thinking was explicit."""
+
+    mode = _normalize_thinking_mode(thinking_mode)
+    if _normalize_target_profile(target_profile) == "minimax_h3" and mode == "auto":
+        return "off"
+    return mode
+
+
 def _thinking_instruction(thinking_mode: str) -> str:
     mode = _normalize_thinking_mode(thinking_mode)
     if mode == "off":
@@ -7569,6 +8352,63 @@ def _split_reasoning_and_answer(raw_output: str) -> tuple[str, str]:
             reasoning_parts.append(part)
     if has_final_boundary:
         return (_single_paragraph(" ".join(reasoning_parts)), delimited_answer.strip())
+
+    # Some chat templates decode the channel marker itself as the bare first
+    # line ``thought``/``analysis`` after special tokens are removed.  Never
+    # promote that unfinished planning trace to a generator prompt.  A plain
+    # final/answer heading or the first JSON object is still a safe boundary.
+    plain_thought = re.match(
+        r"\A\s*(?:thought|analysis)\s*(?:\r?\n|:)\s*",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if plain_thought:
+        remainder = text[plain_thought.end() :]
+        plain_final = re.search(
+            r"(?im)^\s*(?:final(?:_json)?|answer)\s*:?\s*$",
+            remainder,
+        )
+        first_json = remainder.find("{")
+        if plain_final and (first_json < 0 or plain_final.start() < first_json):
+            reasoning_source = remainder[: plain_final.start()]
+            answer = remainder[plain_final.end() :].strip()
+        elif first_json >= 0:
+            reasoning_source = remainder[:first_json]
+            answer = remainder[first_json:].strip()
+        else:
+            reasoning_source = remainder
+            answer = ""
+        reasoning = _sanitize_prompt_text(
+            reasoning_source,
+            "",
+            4000,
+            strip_thinking=False,
+            strip_markdown=True,
+        )
+        if reasoning:
+            reasoning_parts.append(reasoning)
+        return (_single_paragraph(" ".join(reasoning_parts)), answer)
+
+    if (
+        re.match(r"\A\s*<think(?:>|\s)", text, flags=re.IGNORECASE)
+        and not re.search(r"</think>", text, flags=re.IGNORECASE)
+    ) or (
+        re.match(r"\A\s*<\|thought\|>", text, flags=re.IGNORECASE)
+        and not re.search(
+            r"<\|(?:end_thought|final_json|answer|final)\|>",
+            text,
+            flags=re.IGNORECASE,
+        )
+    ):
+        reasoning = _sanitize_prompt_text(
+            re.sub(r"\A\s*(?:<think[^>]*>|<\|thought\|>)", "", text, flags=re.IGNORECASE),
+            "",
+            4000,
+            strip_thinking=False,
+            strip_markdown=True,
+        )
+        return (_single_paragraph(" ".join([*reasoning_parts, reasoning])), "")
+
     answer = _strip_thinking(text)
     first_json = answer.find("{")
     if first_json > 0:
@@ -7704,7 +8544,7 @@ def _fit_reference_image_to_video_frames(reference_image: Any, video_frames: Any
 
 _MINIMAX_H3_CAMERA_SENTENCE_CONTRACT = (
     "For every shot, immediately after its [Shot N] marker and, for Shot 2 onward, the required cut phrase, write "
-    "one explicit camera-behavior sentence. MiniMax H3 is not governed by the LTX Stable / base-model Camera Capability. "
+    "one explicit camera-behavior sentence. "
     "Honor explicit user and reference camera choreography exactly. When direction is absent, Faithful mode invents no "
     "new choreography, while Editorial, Cinematic, Concept-art, and Wild modes may author shot-appropriate movement "
     "proportional to creative strength that supports performance, rhythm, spatial legibility, and the available shot time; "
@@ -7927,9 +8767,9 @@ def _build_minimax_h3_refinement_prompt(
         corrections.append(
             f"The rewritten shot timeline must contain exactly {dialogue_line_count} complete <d>[Language] ...</d> blocks. "
             + (
-                "Place them within the existing shot count and repeat the speaking <Subject N> with its stable (Sx) cue in the same shot before every block."
+                "Place them within the existing shot count and repeat the speaking <Subject N> with its stable numbered (S1), (S2), ... cue in the same shot before every block; never output literal (Sx)."
                 if minimax_h3_mode == "ref2va"
-                else "Place them within the existing shot count and give every block a stable (Sx) speaker cue in the same shot before it."
+                else "Place them within the existing shot count and give every block a stable numbered speaker cue such as (S1) or (S2) in the same shot before it; never output literal (Sx) or a role/name suffix inside the parentheses."
             )
         )
     if "minimax_h3_dialogue_forbidden" in reasons:
@@ -7944,12 +8784,12 @@ def _build_minimax_h3_refinement_prompt(
     ):
         corrections.append(
             (
-                "Keep every complete dialogue block inside the shot timeline. In Ref2VA, write the speaking semantic label and stable ID together as "
-                "'<Subject N> (Sx)' in the same shot before every <d>[Language] spoken words</d> block; repeat that pair for every line, keep the mapping "
-                "one-to-one, and never use a bare (Sx) after multiple Subject tags. Never place dialogue in analysis, soundscape, or music sections."
+                "Keep every complete dialogue block inside the shot timeline. In Ref2VA, write the speaking semantic label and stable numbered ID together as "
+                "'<Subject N> (S1)' in the same shot before every <d>[Language] spoken words</d> block; repeat that pair for every line, keep the mapping "
+                "one-to-one, and never output literal (Sx) or use a bare numbered cue after multiple Subject tags. Never place dialogue in analysis, soundscape, or music sections."
                 if minimax_h3_mode == "ref2va"
-                else "Keep every complete dialogue block inside the shot timeline, with a stable (Sx) cue in the same shot before "
-                "<d>[Language] spoken words</d>; never place dialogue in analysis, soundscape, or music sections."
+                else "Keep every complete dialogue block inside the shot timeline, with a stable numbered cue such as (S1) in the same shot before "
+                "<d>[Language] spoken words</d>; never output literal (Sx), put a role/name suffix inside the parentheses, or place dialogue in analysis, soundscape, or music sections."
             )
         )
     if "minimax_h3_shot_camera_unspecified" in reasons:
@@ -8024,13 +8864,23 @@ def _build_minimax_h3_refinement_prompt(
             "Never substitute its source <Picture N> or <Video N> tag for the Subject tag; at first appearance, write '<Subject N> (derived from "
             "<Picture N>)' when provenance must also be explicit."
         )
+    if "minimax_h3_ref_contact_sheet_subject_source_invalid" in reasons:
+        corrections.append(
+            "Repair contact-sheet provenance. For the multi-entity policy, <Subject 1> must cite only <Picture 1>; create one consecutive "
+            "secondary <Subject N> per distinct requested supporting entity and cite <Picture 2> in every secondary definition. Multiple "
+            "views of one entity remain one Subject. For the same-subject policy, <Subject 1> must cite both <Picture 1> and <Picture 2>. "
+            "A standalone <Picture 2> row does not satisfy these bindings."
+        )
+    if "minimax_h3_ref_contact_sheet_layout_transfer_invalid" in reasons:
+        corrections.append(
+            "Remove all contact-sheet, collage, grid, cell, panel-seam, border, label, thumbnail, and sheet-layout content from the generated "
+            "shot timeline. Extract only the requested subjects or objects into the intended scene."
+        )
+    # Keep the retry target-isolated too. Showing inactive LTX/Ideogram fields
+    # here made a clean H3-only first pass fall back into the old all-target
+    # planning behavior during structural refinement.
     output_shape = {
-        "ltx_prompt": "",
-        "ideogram_prompt": "",
         "minimax_h3_prompt": "REWRITTEN THREE-FIELD MINIMAX H3 PROMPT",
-        "negative_prompt": "",
-        "scene_segments": [],
-        "metadata": {"refined": True},
     }
     if minimax_h3_mode == "ref2va":
         output_shape["minimax_h3_prompt"] = "REWRITTEN SIX-SECTION MINIMAX H3 REF2VA PROMPT"
@@ -8153,6 +9003,7 @@ def _build_model_prompt(
             for role in prompt_media_metadata["image_roles"]
         ]
     target_profile = _normalize_target_profile(target_profile)
+    master_prompt = _model_visible_master_prompt(master_prompt, target_profile)
     minimax_h3_mode = _normalize_minimax_h3_mode(
         minimax_h3_mode or str(media_metadata.get("minimax_h3_mode", "t2va"))
     )
@@ -8236,15 +9087,15 @@ def _build_model_prompt(
         h3_description_field = "detailed_description" if minimax_h3_mode == "ref2va" else "integrated_multimodal_description"
         if negative_prompt_mode == "empty":
             negative_instruction = (
-                "Return negative_prompt as an empty string and ignore negative_prompt_guidance. Preserve only exclusions stated explicitly "
+                "Do not add a separate exclusions section. Preserve only exclusions stated explicitly "
                 f"in the user's creative brief, inside {h3_description_field}."
             )
         else:
             negative_instruction = (
-                "Return negative_prompt as an empty string. Fold only relevant requested exclusions into concise natural prose inside "
+                "Fold only relevant requested exclusions into concise natural prose inside "
                 f"{h3_description_field}; do not create a negative section or Stable Diffusion-style defect list."
             )
-    thinking_mode = _normalize_thinking_mode(thinking_mode)
+    thinking_mode = _effective_target_thinking_mode(thinking_mode, target_profile)
     thinking_instruction = _thinking_instruction(thinking_mode)
     controls = _target_context(
         media_metadata,
@@ -8312,13 +9163,11 @@ def _build_model_prompt(
             controls["minimax_h3_visual_medium_lock"] = minimax_h3_medium_instruction
         if minimax_h3_style_locks:
             controls["minimax_h3_requested_style_locks"] = minimax_h3_style_locks
-    model_visible_controls = copy.deepcopy(controls)
-    if target_profile != "ltx":
-        model_visible_controls = {
-            key: value
-            for key, value in model_visible_controls.items()
-            if not key.startswith(("ltx_", "ltx25_"))
-        }
+    model_visible_controls = _model_visible_target_controls(controls, target_profile)
+    model_visible_media_metadata = _model_visible_media_metadata(
+        prompt_media_metadata,
+        target_profile,
+    )
     creativity_instruction = _creativity_instruction(creativity_mode, creative_strength)
     if target_profile == "ltx":
         effective_ltx_mode = str(controls.get("ltx_generation_mode_effective", "text_to_video"))
@@ -8446,6 +9295,10 @@ def _build_model_prompt(
             "non_diegetic_music:. Do not use the T2VA "
             "integrated_multimodal_description field. The declared reference manifest is authoritative: use every declared asset tag with exactly "
             "the listed spelling and number, never invent an undeclared asset tag, never omit an asset, and never silently exchange the jobs of two assets. "
+            "When a declared Picture is a contact sheet, the entire sheet is one Picture asset: never promote cells or panels into extra Picture labels. "
+            "Treat repeated views of one entity as one semantic Subject; for a declared multi-entity contact sheet, create one semantic Subject only for "
+            "each distinct sheet entity actually requested by the brief, cite that contact-sheet Picture in each such definition, and never copy the "
+            "sheet grid, cells, borders, labels, backgrounds, repeated poses, or layout into the target scene. "
             "In subject_definitions, put each separately tracked item on its own line. Create consecutive semantic <Subject N> labels for visible "
             "people, creatures, objects, environments, costumes, styles, actions, or effects that will recur in the target. A <Subject N> denotes "
             "reusable visible content, not an attachment slot; cite the <Picture N> or <Video N> that supplies each part of its identity, appearance, "
@@ -8453,7 +9306,7 @@ def _build_model_prompt(
             "the source asset tag may accompany its first appearance as provenance but must never replace the Subject label. Define a standalone <Picture N> only when the image itself is a concrete composition or storyboard anchor. "
             f"Subject-count contract: {minimax_h3_subject_count_instruction} "
             "Define a standalone <Video N> for whole-video editing, continuation, camera, cut, rhythm, or temporal-structure roles. Define every "
-            "<Audio N> that is copied or referenced, and bind a voice reference to its <Subject N> (Sx) when it belongs to a visible speaker. "
+            "<Audio N> that is copied or referenced, and bind a voice reference to its <Subject N> with a numbered cue such as (S1) when it belongs to a visible speaker. "
             "For this local Ref2VA path, a Picture used only for identity, wardrobe, environment, or style is a semantic reference, not a guaranteed "
             "first-frame or last-frame pixel lock; claim keyframe completion only when the manifest explicitly assigns a concrete frame-anchor role. "
             "In summary, write one short paragraph beginning with one square-bracketed combination of only these exact task types, joined by ' + ': "
@@ -8524,7 +9377,7 @@ def _build_model_prompt(
         )
         structural_metadata = {
             key: value
-            for key, value in prompt_media_metadata.items()
+            for key, value in model_visible_media_metadata.items()
             if key
             not in {
                 "verified_grounding_ledger",
@@ -8568,8 +9421,8 @@ def _build_model_prompt(
                 else "A locked medium shot holds (S1) as they look up and say with quiet awe: <d>[English] The clouds are moving.</d> Their lips close."
             )
             ref2va_speaker_check = (
-                "- Ref2VA rule: repeat the speaking '<Subject N> (Sx)' pair in the same shot before every line, including later lines by the same speaker. "
-                "Keep Subject-to-Speaker IDs one-to-one; never use a bare (Sx) after multiple Subject tags.\n"
+                "- Ref2VA rule: repeat the speaking '<Subject N> (S1)' pair (using S2, S3, and so on for additional speakers) in the same shot before every line, including later lines by the same speaker. "
+                "Keep Subject-to-Speaker IDs one-to-one; never output literal (Sx) or use a bare numbered cue after multiple Subject tags.\n"
                 if minimax_h3_mode == "ref2va"
                 else ""
             )
@@ -8624,17 +9477,24 @@ def _build_model_prompt(
             f"Begin now with {opening_anchor}"
         )
 
-    contract = {
-        "ltx_prompt": ltx_shape if target_profile == "ltx" else "",
-        "ideogram_prompt": ideogram_shape if target_profile == "ideogram4" else "",
-        "minimax_h3_prompt": minimax_h3_shape if target_profile == "minimax_h3" else "",
-        "negative_prompt": "Return an empty string for minimax_h3; otherwise follow the requested negative prompt mode.",
-        # Segments and runtime/target metadata are host-owned and are rebuilt
-        # after parsing.  Asking the model to echo them made the combined LTX
-        # audit packet exceed a 1,024-token output budget before its JSON closed.
-        "scene_segments": [],
-        "metadata": {},
-    }
+    if target_profile == "minimax_h3":
+        # The host expands this minimal model response back into the canonical
+        # packet after parsing.  Inactive target fields are deliberately absent:
+        # showing them to Director caused it to plan and sometimes populate
+        # unrelated outputs before reaching the H3 prompt.
+        contract = {"minimax_h3_prompt": minimax_h3_shape}
+    else:
+        contract = {
+            "ltx_prompt": ltx_shape if target_profile == "ltx" else "",
+            "ideogram_prompt": ideogram_shape if target_profile == "ideogram4" else "",
+            "minimax_h3_prompt": "",
+            "negative_prompt": "Follow the requested negative prompt mode.",
+            # Segments and runtime/target metadata are host-owned and are rebuilt
+            # after parsing.  Asking the model to echo them made the combined LTX
+            # audit packet exceed a 1,024-token output budget before its JSON closed.
+            "scene_segments": [],
+            "metadata": {},
+        }
     if media_grounding_mode == "verified_ledger":
         verified_ledger = (
             media_metadata.get("verified_grounding_ledger")
@@ -8660,7 +9520,7 @@ def _build_model_prompt(
             )
             if matching_fact_id and matching_fact_id not in seeded_fact_ids:
                 seeded_fact_ids.append(matching_fact_id)
-        contract["metadata"].update(
+        contract.setdefault("metadata", {}).update(
             {
                 "grounding_evidence_report_id": str(
                     media_metadata.get("grounding_evidence_report_id", "")
@@ -8714,8 +9574,8 @@ def _build_model_prompt(
             "- Return exactly subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, and non_diegetic_music in that order, separated by one blank line. End every literal heading line with its colon: subject_definitions:, summary:, retention_analysis:, detailed_description:, overall_soundscape:, non_diegetic_music:.\n"
             "- Use only official summary task types and fixed retention markers. Explain exact preservation, transfer, copy, or reference behavior for each independently defined item.\n"
             "- Put one or two medium/style sentences before [Shot 1]. Then keep consecutive shot labels, a separate explicit camera-behavior sentence inside every shot, strictly increasing cut instants, stable subjects, causal continuity, and a resolved final state. Preserve requested or referenced camera choreography and freely use physically coherent H3 orbit, swirl, sweep/whip, parallax, or compound paths when they serve the shot; use a locked hold only when static framing genuinely serves it.\n"
-            "- Return negative_prompt empty and fold only relevant user-requested exclusions into detailed_description without a negative section.\n"
-            "- Preserve exact dialogue and visible text verbatim. Dialogue belongs only inside <d>[Language] ...</d> with a stable (Sx) speaker ID; soundscape must not repeat dialogue or music.\n"
+            "- Fold only relevant user-requested exclusions into detailed_description without adding a negative section.\n"
+            "- Preserve exact dialogue and visible text verbatim. Dialogue belongs only inside <d>[Language] ...</d> with a stable numbered speaker ID such as (S1); never output literal (Sx) or a role/name suffix inside the cue; soundscape must not repeat dialogue or music.\n"
             "- For visual_only audio mode, set both overall_soundscape and non_diegetic_music to N/A and do not use reference audio in the target timeline.\n"
         )
     elif target_profile == "minimax_h3":
@@ -8723,11 +9583,11 @@ def _build_model_prompt(
             "- Use duration as pacing guidance. Never clamp the selected or explicitly written duration to 15 seconds; 4-15 seconds is advisory only, and every cut instant must fit the actual planning duration.\n"
             "- Treat the requested rendering medium, aesthetic, era, and genre as immutable. State the medium in the first words after [Shot 1]; cinematic direction controls staging and camera work inside that medium and never overrides it.\n"
             "- Plan a silent continuity ledger for subject designs, props, spatial relationships, causal state changes, and the final state. Reuse stable subject labels and carry each shot's observable result into the next shot.\n"
-            "- Return negative_prompt empty and fold only relevant requested exclusions into integrated_multimodal_description without a negative section.\n"
+            "- Fold only relevant requested exclusions into integrated_multimodal_description without adding a negative section.\n"
             "- Preserve exactly one integrated_multimodal_description field, one overall_soundscape field, and one non_diegetic_music field in that order, separated by one blank line.\n"
             "- Shot 1 has no timestamp. Every later shot uses a strictly increasing MM:SS.mmm cut instant inside the selected duration; do not emit start-end ranges or overlapping ranges. Default to hard cuts; use a cross-dissolve, fade, or wipe only when explicitly requested.\n"
             "- Give every shot its own explicit camera-behavior sentence; framing, angle, handheld, and 'the camera cuts' do not substitute for that declaration. Preserve requested camera choreography and choose expressive, physically coherent H3 movement—including orbit, swirl, sweep/whip, pronounced parallax, or compound travel—when it serves the shot; use a locked hold only when static framing genuinely serves it. End the last shot with a concrete final-frame composition and resolved visible state.\n"
-            "- Preserve exact dialogue and visible text verbatim. Dialogue belongs only inside <d>[Language] ...</d> with a stable (Sx) speaker ID; soundscape must not repeat dialogue or music.\n"
+            "- Preserve exact dialogue and visible text verbatim. Dialogue belongs only inside <d>[Language] ...</d> with a stable numbered speaker ID such as (S1); never output literal (Sx) or a role/name suffix inside the cue; soundscape must not repeat dialogue or music.\n"
             "- Place each event-specific sound beside the visible event that causes it inside integrated_multimodal_description; overall_soundscape is only the scene-wide ambience and Foley summary.\n"
             "- non_diegetic_music specifies instrumentation, tempo/rhythm, and dynamic development, not abstract mood or the score's emotional purpose; use N/A when no score is present.\n"
             "- For visual_only audio mode, set both overall_soundscape and non_diegetic_music to N/A and do not add dialogue, singing, ambience, Foley, or music.\n"
@@ -8827,13 +9687,7 @@ def _build_model_prompt(
                 "- Use only the cuts and action beats allowed by the duration limits in Target controls. Every shot must restate its shot scale, camera motion or static hold, and viewpoint.\n"
                 "- Prefer a single coherent shot when the brief does not require a meaningful cut.\n"
             )
-    model_facing_controls = dict(controls)
-    if target_profile != "ltx":
-        model_facing_controls = {
-            key: value
-            for key, value in model_facing_controls.items()
-            if not key.startswith(("ltx_", "ltx25_"))
-        }
+    model_facing_controls = _model_visible_target_controls(controls, target_profile)
     if target_profile == "ltx" and isinstance(controls.get("ltx_complexity_limits"), dict):
         # Keep the duration-scaled motion-phase value for host diagnostics and
         # compatibility, but do not show that advisory integer to Director.
@@ -8857,14 +9711,35 @@ def _build_model_prompt(
         if target_profile == "minimax_h3"
         else "- Do not invent dialogue unless the user asked for speech, talking, singing, or conversation.\n"
     )
+    if target_profile == "minimax_h3":
+        packet_scope_rules = (
+            "- The JSON object must contain minimax_h3_prompt"
+            + (" and grounding_ledger" if "grounding_ledger" in contract else "")
+            + ", and no other top-level keys.\n"
+            "- Write only the finished MiniMax H3 prompt inside minimax_h3_prompt. Do not emit planning notes, a checklist, self-correction, schema commentary, or an alternate-target prompt.\n"
+        )
+        exclusion_labels = (
+            f"Exclusion mode: {negative_prompt_mode}\n"
+            f"Exclusion instruction: {negative_instruction}\n"
+            f"Exclusion guidance: {negative_prompt_guidance or 'none'}\n"
+        )
+    else:
+        packet_scope_rules = (
+            "- Prompt fields must be ready to paste directly into the selected generator.\n"
+            "- Only write the selected target profile; leave inactive prompt fields empty and scene_segments empty when the selected target does not use them.\n"
+        )
+        exclusion_labels = (
+            f"Negative prompt mode: {negative_prompt_mode}\n"
+            f"Negative prompt instruction: {negative_instruction}\n"
+            f"Negative prompt guidance: {negative_prompt_guidance or 'none'}\n"
+        )
     return (
         f"{master_prompt.strip()}\n\n"
         "Return the final answer as JSON matching this shape:\n"
         f"{_json_dumps(contract)}\n\n"
         "Critical output rules:\n"
-        "- Prompt fields must be ready to paste directly into LTX-2.5, Ideogram4, or MiniMax H3.\n"
+        f"{packet_scope_rules}"
         "- Interpret User raw prompt as the creative brief for the target output, even when it is only a subject, moment, style, or rough idea. Supply the missing generator-prompt details yourself.\n"
-        "- Only write the selected target profile. For ltx, return ideogram_prompt and minimax_h3_prompt as empty strings. For ideogram4, return ltx_prompt and minimax_h3_prompt as empty strings and scene_segments as an empty list. For minimax_h3, return ltx_prompt, ideogram_prompt, and negative_prompt as empty strings and scene_segments as an empty list.\n"
         "- Do not put writing instructions, schema explanations, or adapter instructions inside any prompt field.\n"
         f"- Final response boundary: start the final answer with {FINAL_JSON_OPEN}, write one valid JSON object, close with {FINAL_JSON_CLOSE}, and write nothing after the closing marker.\n"
         "- Apply creative direction by adding specific visual details, not by adding meta commentary about creativity.\n"
@@ -8888,10 +9763,8 @@ def _build_model_prompt(
         f"Audio instruction: {audio_instruction}\n"
         f"Audio guidance: {audio_guidance or 'none'}\n"
         f"Measured audio instruction: {measured_audio_instruction}\n"
-        f"Negative prompt mode: {negative_prompt_mode}\n"
-        f"Negative prompt instruction: {negative_instruction}\n"
-        f"Negative prompt guidance: {negative_prompt_guidance or 'none'}\n"
-        f"Media metadata: {_json_dumps(prompt_media_metadata)}\n"
+        f"{exclusion_labels}"
+        f"Media metadata: {_json_dumps(model_visible_media_metadata)}\n"
         f"User raw prompt: {user_prompt.strip()}\n"
         f"Final structure anchor: {structure_anchor}\n"
         f"Final response boundary: {FINAL_JSON_OPEN} JSON_OBJECT {FINAL_JSON_CLOSE}"
@@ -9145,6 +10018,39 @@ def _has_salvageable_plain_text(text: str) -> bool:
     return len(letters) >= 20 and len(words) >= 4
 
 
+def _extract_complete_minimax_h3_plain_prompt(
+    text: str,
+    minimax_h3_mode: str,
+) -> str:
+    """Extract only a complete canonical H3 block from non-JSON output."""
+
+    value = _sanitize_structured_prompt_text(text, "", 0)
+    mode = _normalize_minimax_h3_mode(minimax_h3_mode)
+    opening = (
+        r"(?im)^subject_definitions\s*:"
+        if mode == "ref2va"
+        else r"(?im)^integrated_multimodal_description\s*:\s*\[Shot\s+1\]"
+    )
+    match = re.search(opening, value)
+    if not match:
+        return ""
+    candidate = _normalize_minimax_h3_prompt(value[match.start() :], mode)
+    if mode == "ref2va":
+        sections = _minimax_h3_ref_sections(candidate)
+        if not sections or any(not sections.get(field, "").strip() for field in _MINIMAX_H3_REF_FIELDS):
+            return ""
+        return candidate
+    structured = re.fullmatch(
+        r"(?ms)integrated_multimodal_description\s*:\s*(.*?)\s*\n+\s*"
+        r"overall_soundscape\s*:\s*(.*?)\s*\n+\s*"
+        r"non_diegetic_music\s*:\s*(.*)",
+        candidate,
+    )
+    if not structured or any(not structured.group(index).strip() for index in (1, 2, 3)):
+        return ""
+    return candidate
+
+
 def _packet_from_plain_text_output(
     raw_output: str,
     user_prompt: str,
@@ -9181,7 +10087,15 @@ def _packet_from_plain_text_output(
     ideogram_labeled = _extract_labeled_prompt(text, "ideogram_prompt")
     minimax_h3_labeled = _extract_labeled_prompt(text, "minimax_h3_prompt", structured=True)
     negative_labeled = _extract_labeled_prompt(text, "negative_prompt")
-    if not (ltx_labeled or ideogram_labeled or minimax_h3_labeled or _has_salvageable_plain_text(text)):
+    minimax_h3_plain = ""
+    if profile == "minimax_h3":
+        minimax_h3_plain = _extract_complete_minimax_h3_plain_prompt(
+            minimax_h3_labeled or text,
+            str(media_metadata.get("minimax_h3_mode", "t2va")),
+        )
+        if not minimax_h3_plain:
+            return None
+    elif not (ltx_labeled or ideogram_labeled or _has_salvageable_plain_text(text)):
         return None
     template = _template_packet(
         user_prompt,
@@ -9209,7 +10123,7 @@ def _packet_from_plain_text_output(
         template["ideogram_prompt"] = ideogram_labeled or plain
     elif profile == "minimax_h3":
         template["minimax_h3_prompt"] = _sanitize_structured_prompt_text(
-            minimax_h3_labeled or text,
+            minimax_h3_plain,
             "",
             int(max_output_chars),
         )
@@ -9428,6 +10342,17 @@ def repair_or_salvage_prompt_packet(
     else:
         parsed = _extract_json_object(raw_output)
         model_output_json_parse_valid = parsed is not None
+    if parsed is None and target["target_profile"] == "minimax_h3":
+        parsed, h3_transport_repairs = (
+            _repair_single_h3_dialogue_closer_json_escape(
+                raw_output,
+                target["minimax_h3_mode"],
+            )
+        )
+        if parsed is not None:
+            transport_repairs = list(
+                dict.fromkeys([*transport_repairs, *h3_transport_repairs])
+            )
     if parsed is not None:
         host_structural_repairs: list[str] = []
         if target["target_profile"] == "minimax_h3":
@@ -9468,6 +10393,12 @@ def repair_or_salvage_prompt_packet(
                         context.user_prompt,
                     ),
                 )
+            normalized_h3_prompt, t2va_contract_transport_repairs = (
+                _repair_minimax_h3_t2va_contract_transport(
+                    normalized_h3_prompt,
+                    h3_mode,
+                )
+            )
             normalized_h3_prompt, dialogue_transport_repairs = (
                 _repair_minimax_h3_dialogue_transport(
                     normalized_h3_prompt,
@@ -9527,7 +10458,11 @@ def repair_or_salvage_prompt_packet(
                 parsed["metadata"]["minimax_h3_dialogue_transport_repairs"] = list(
                     dialogue_transport_repairs
                 )
-        if deterministic_transport_repair:
+            if t2va_contract_transport_repairs:
+                parsed["metadata"][
+                    "minimax_h3_t2va_contract_transport_repairs"
+                ] = list(t2va_contract_transport_repairs)
+        if deterministic_transport_repair or transport_repairs:
             if not isinstance(parsed.get("metadata"), dict):
                 parsed["metadata"] = {}
             parsed["metadata"]["model_output_json_parse_valid"] = bool(
@@ -9595,6 +10530,107 @@ def repair_or_salvage_prompt_packet(
     return fallback, False, "Model output was empty or unusable; template fallback packet was used."
 
 
+_MINIMAX_H3_RESOLVED_REFERENCE_METADATA_KEYS = (
+    "minimax_h3_reference_manifest_source",
+    "minimax_h3_reference_manifest_preset",
+    "minimax_h3_reference_policy_schema",
+    "minimax_h3_reference_policy_layout",
+    "minimax_h3_reference_policy",
+    "minimax_h3_expected_subject_count",
+)
+
+
+def _restore_resolved_minimax_h3_reference_metadata(
+    media_metadata: dict[str, Any],
+    packet_media: dict[str, Any],
+    context: GemmaContext,
+    target: dict[str, Any],
+) -> None:
+    """Carry a host-resolved Ref2VA policy through the downstream splitter.
+
+    The Director receives a policy after Context Hub has already emitted its
+    DG_CONTEXT value.  Its final packet therefore contains the authoritative
+    synthesized manifest, while the splitter's separately connected upstream
+    context can still contain the original blank field.  Restore only the
+    policy/auto sources produced by the host, and only when their declared
+    Picture/Video inventory exactly matches the tensors in that context.
+    """
+
+    if not (
+        target.get("target_profile") == "minimax_h3"
+        and target.get("minimax_h3_mode") == "ref2va"
+    ):
+        return
+    manifest_source = str(
+        packet_media.get("minimax_h3_reference_manifest_source", "")
+    ).strip()
+    if manifest_source not in {"policy_node", "director_auto"}:
+        return
+    manifest = _normalize_minimax_h3_reference_manifest(
+        str(packet_media.get("minimax_h3_reference_manifest", ""))
+    )
+    if _minimax_h3_reference_manifest_validation_reasons(manifest):
+        return
+
+    picture_count, video_count = _minimax_h3_reference_inventory(context)
+    definitions = _minimax_h3_reference_definitions(manifest)
+    picture_ordinals = sorted(
+        int(match.group(1))
+        for tag, _description in definitions
+        if (match := re.fullmatch(r"<Picture (\d+)>", tag))
+    )
+    video_ordinals = sorted(
+        int(match.group(1))
+        for tag, _description in definitions
+        if (match := re.fullmatch(r"<Video (\d+)>", tag))
+    )
+    if picture_ordinals != list(range(1, picture_count + 1)):
+        return
+    if video_ordinals != list(range(1, video_count + 1)):
+        return
+
+    media_metadata["minimax_h3_reference_manifest"] = manifest
+    for key in _MINIMAX_H3_RESOLVED_REFERENCE_METADATA_KEYS:
+        if key in packet_media:
+            media_metadata[key] = copy.deepcopy(packet_media[key])
+    media_metadata.update(
+        {
+            "minimax_h3_reference_tags": [tag for tag, _description in definitions],
+            "minimax_h3_reference_manifest_reasons": [],
+            "minimax_h3_reference_image_batch_count": picture_count,
+            "minimax_h3_reference_video_attached_for_analysis": bool(video_count),
+            "reference_image_count": picture_count,
+            "reference_image_backend_attached": bool(
+                picture_count and context.images is not None
+            ),
+        }
+    )
+    stale_warning_prefixes = (
+        "H3 reference manifest needs correction:",
+        "DiffusionGemma received ",
+    )
+    restored_warnings = [
+        warning
+        for warning in (
+            list(media_metadata.get("warnings", []))
+            if isinstance(media_metadata.get("warnings"), list)
+            else []
+        )
+        if not str(warning).startswith(stale_warning_prefixes)
+    ]
+    for warning in (
+        packet_media.get("warnings", [])
+        if isinstance(packet_media.get("warnings"), list)
+        else []
+    ):
+        if (
+            not str(warning).startswith(stale_warning_prefixes)
+            and warning not in restored_warnings
+        ):
+            restored_warnings.append(warning)
+    media_metadata["warnings"] = restored_warnings
+
+
 def _packet_to_prompt_outputs(
     packet: dict[str, Any],
     context: GemmaContext,
@@ -9612,6 +10648,12 @@ def _packet_to_prompt_outputs(
     media_metadata = context.media_metadata.copy()
     if packet_media:
         packet_metadata["model_reported_media"] = packet_media.copy()
+        _restore_resolved_minimax_h3_reference_metadata(
+            media_metadata,
+            packet_media,
+            context,
+            target,
+        )
         if (
             isinstance(context, GemmaContext)
             and context.images is not None
@@ -9804,6 +10846,12 @@ def _packet_to_prompt_outputs(
                     context.user_prompt,
                 ),
             )
+        normalized_h3_prompt, t2va_contract_transport_repairs = (
+            _repair_minimax_h3_t2va_contract_transport(
+                normalized_h3_prompt,
+                h3_mode,
+            )
+        )
         normalized_h3_prompt, dialogue_transport_repairs = (
             _repair_minimax_h3_dialogue_transport(
                 normalized_h3_prompt,
@@ -9817,6 +10865,19 @@ def _packet_to_prompt_outputs(
                 if repair not in merged_repairs:
                     merged_repairs.append(repair)
             packet_metadata["minimax_h3_dialogue_transport_repairs"] = merged_repairs
+        if t2va_contract_transport_repairs:
+            existing_repairs = packet_metadata.get(
+                "minimax_h3_t2va_contract_transport_repairs"
+            )
+            merged_repairs = (
+                list(existing_repairs) if isinstance(existing_repairs, list) else []
+            )
+            for repair in t2va_contract_transport_repairs:
+                if repair not in merged_repairs:
+                    merged_repairs.append(repair)
+            packet_metadata[
+                "minimax_h3_t2va_contract_transport_repairs"
+            ] = merged_repairs
         if ref2va_contract_delimiter_repairs:
             packet_metadata[
                 "minimax_h3_ref2va_contract_delimiter_repairs"
@@ -11425,6 +12486,7 @@ def _run_generation_packet_legacy(
         raise TypeError("model_config must come from DiffusionGemma Model Loader.")
     context = gemma_context if isinstance(gemma_context, GemmaContext) else _gemma_context_from_media("")
     target = _target_profile_config_to_dict(target_config)
+    context = _context_with_minimax_h3_reference_policy(context, target)
     if (
         target["target_profile"] == "minimax_h3"
         and target["audio_mode"] == "visual_only"
@@ -11435,7 +12497,10 @@ def _run_generation_packet_legacy(
         )
     creativity_mode = _normalize_creativity_mode(creativity_mode)
     creative_strength = _normalize_creative_strength(creative_strength)
-    thinking_mode = _normalize_thinking_mode(thinking_mode)
+    thinking_mode = _effective_target_thinking_mode(
+        thinking_mode,
+        target["target_profile"],
+    )
     media_notes = _media_policy_notes(model_config, context)
     media_metadata = context.media_metadata.copy()
     if target["target_profile"] == "minimax_h3":
@@ -11554,7 +12619,7 @@ def _run_generation_packet_legacy(
         else:
             reasoning_text, answer_text = _split_reasoning_and_answer(raw_output)
         packet, parse_valid, salvage_warning = repair_or_salvage_prompt_packet(
-            answer_text or raw_output,
+            answer_text,
             working_context,
             target,
             int(max_output_chars),
@@ -12888,6 +13953,147 @@ def _media_image_count(images: Any) -> int:
         return 1
 
 
+def _minimax_h3_reference_inventory(context: GemmaContext) -> tuple[int, int]:
+    """Count Ref2VA Pictures separately from sampled Video frames."""
+
+    metadata = context.media_metadata if isinstance(context.media_metadata, dict) else {}
+    source = str(metadata.get("source", context.source or "none") or "none").strip().casefold()
+    actual_batch_count = _media_image_count(context.images)
+    explicit_picture_count = metadata.get("minimax_h3_reference_image_batch_count")
+    if explicit_picture_count is not None:
+        picture_count = int(max(0.0, _safe_float(explicit_picture_count, 0.0)))
+    elif source == "image":
+        picture_count = actual_batch_count
+    elif source == "image+video":
+        picture_count = int(
+            max(0.0, _safe_float(metadata.get("reference_image_count"), 0.0))
+        )
+    else:
+        picture_count = 0
+    video_count = 1 if (
+        source in {"video", "image+video"}
+        or bool(metadata.get("minimax_h3_reference_video_attached_for_analysis"))
+    ) else 0
+    return picture_count, video_count
+
+
+def _context_with_minimax_h3_reference_policy(
+    context: GemmaContext,
+    target_config: TargetProfileConfig | dict[str, Any] | None,
+    reference_policy_config: H3ReferencePolicyConfig | dict[str, Any] | str | None = None,
+) -> GemmaContext:
+    """Resolve Ref2VA roles before cache lookup, grounding, and backend dispatch.
+
+    A connected typed policy intentionally overrides stale inline Context-Hub
+    presets. Without one, an existing nonempty manifest remains authoritative;
+    only a genuinely missing manifest is synthesized from attached visual media.
+    """
+
+    if not isinstance(context, GemmaContext):
+        raise TypeError("gemma_context must come from DiffusionGemma Context Hub.")
+    target = _target_profile_config_to_dict(target_config)
+    if not (
+        target["target_profile"] == "minimax_h3"
+        and target["minimax_h3_mode"] == "ref2va"
+    ):
+        return context
+
+    metadata = copy.deepcopy(context.media_metadata)
+    picture_count, video_count = _minimax_h3_reference_inventory(context)
+    existing_manifest = _normalize_minimax_h3_reference_manifest(
+        str(metadata.get("minimax_h3_reference_manifest", ""))
+    )
+    connected_policy = reference_policy_config is not None
+    if connected_policy:
+        policy = _h3_reference_policy_config_to_dict(reference_policy_config)
+        manifest = _minimax_h3_reference_policy_manifest(
+            policy,
+            picture_count,
+            video_count,
+        )
+        manifest_source = "policy_node"
+        manifest_preset = "policy_node"
+        expected_subject_count = policy["expected_subject_count"]
+        resolved_layout = policy["layout"]
+    elif existing_manifest:
+        manifest = existing_manifest
+        manifest_source = str(
+            metadata.get("minimax_h3_reference_manifest_source", "context_manifest")
+        )
+        manifest_preset = str(
+            metadata.get("minimax_h3_reference_manifest_preset", "custom")
+        )
+        expected_subject_count = _normalize_minimax_h3_expected_subject_count(
+            metadata.get("minimax_h3_expected_subject_count", 0)
+        )
+        resolved_layout = str(
+            metadata.get("minimax_h3_reference_policy_layout", "explicit_context_manifest")
+        )
+        policy = {
+            "schema": _MINIMAX_H3_REFERENCE_POLICY_SCHEMA,
+            "layout": resolved_layout,
+            "custom_manifest": "",
+            "expected_subject_count": expected_subject_count,
+        }
+    else:
+        policy = _h3_reference_policy_config_to_dict(None)
+        manifest = _minimax_h3_reference_policy_manifest(
+            policy,
+            picture_count,
+            video_count,
+        )
+        manifest_source = "director_auto"
+        manifest_preset = "director_auto"
+        expected_subject_count = policy["expected_subject_count"]
+        resolved_layout = policy["layout"]
+
+    definitions = _minimax_h3_reference_definitions(manifest)
+    manifest_reasons = _minimax_h3_reference_manifest_validation_reasons(manifest)
+    policy_metadata = {
+        "schema": _MINIMAX_H3_REFERENCE_POLICY_SCHEMA,
+        "layout": resolved_layout,
+        "expected_subject_count": expected_subject_count,
+    }
+    warnings = list(context.warnings)
+    if connected_policy:
+        stale_prefixes = (
+            "H3 reference manifest needs correction:",
+            "DiffusionGemma received ",
+        )
+        warnings = [
+            warning
+            for warning in warnings
+            if not str(warning).startswith(stale_prefixes)
+        ]
+    metadata.update(
+        {
+            "minimax_h3_mode": "ref2va",
+            "minimax_h3_reference_manifest": manifest,
+            "minimax_h3_reference_manifest_source": manifest_source,
+            "minimax_h3_reference_manifest_preset": manifest_preset,
+            "minimax_h3_reference_policy_schema": _MINIMAX_H3_REFERENCE_POLICY_SCHEMA,
+            "minimax_h3_reference_policy_layout": resolved_layout,
+            "minimax_h3_reference_policy": policy_metadata,
+            "minimax_h3_reference_tags": [tag for tag, _description in definitions],
+            "minimax_h3_reference_manifest_reasons": manifest_reasons,
+            "minimax_h3_reference_image_batch_count": picture_count,
+            "minimax_h3_reference_video_attached_for_analysis": bool(video_count),
+            "minimax_h3_expected_subject_count": expected_subject_count,
+            "reference_image_count": picture_count,
+            "reference_image_backend_attached": bool(picture_count and context.images is not None),
+            "warnings": warnings,
+        }
+    )
+    return GemmaContext(
+        user_prompt=context.user_prompt,
+        images=context.images,
+        source=context.source,
+        media_metadata=metadata,
+        visual_description=context.visual_description,
+        warnings=warnings,
+    )
+
+
 def _grounding_asset_registry(context: GemmaContext) -> dict[str, Any]:
     return build_asset_registry(context.media_metadata, _media_image_count(context.images))
 
@@ -12909,6 +14115,14 @@ def _audit_grounding_master_prompt(asset_registry: dict[str, Any]) -> str:
         "into a generator prompt. Typed-claim numeric values must be signed 64-bit integers; encode exact decimal "
         "measurements as strings.\n"
         f"Host asset registry: {_json_dumps(asset_registry)}"
+    )
+
+
+def _audit_grounding_retry_master_prompt(asset_registry: dict[str, Any]) -> str:
+    return (
+        f"{_audit_grounding_master_prompt(asset_registry)}\n\n"
+        "AUDIT RETRY: The previous response did not close a strict final JSON object or its grounding ledger was malformed. "
+        "Return the requested object directly. Do not emit reasoning, planning notes, a checklist, self-correction, Markdown, or alternate drafts."
     )
 
 
@@ -13250,6 +14464,10 @@ _STRICT_COMPILER_STRUCTURAL_METADATA_KEYS = (
     "minimax_h3_expected_subject_count",
     "minimax_h3_reference_image_batch_count",
     "minimax_h3_reference_video_attached_for_analysis",
+    "minimax_h3_reference_manifest_source",
+    "minimax_h3_reference_policy_schema",
+    "minimax_h3_reference_policy_layout",
+    "minimax_h3_reference_policy",
 )
 
 
@@ -13571,6 +14789,12 @@ def _run_generation_packet(
 
     guard = normalize_grounding_guard_config(grounding_guard_config)
     context = gemma_context if isinstance(gemma_context, GemmaContext) else _gemma_context_from_media("")
+    target_summary = _target_profile_config_to_dict(target_config)
+    context = _context_with_minimax_h3_reference_policy(context, target_summary)
+    thinking_mode = _effective_target_thinking_mode(
+        thinking_mode,
+        target_summary["target_profile"],
+    )
     registry = _grounding_asset_registry(context)
     media_present = bool(registry.get("expected_image_count"))
 
@@ -13784,6 +15008,7 @@ def _run_generation_packet(
                 audit_retry_reasons.append(retry_reason)
                 audit_retry_options = copy.copy(audit_options)
                 audit_retry_options.stage = "audit_director_retry"
+                audit_retry_options.thinking_mode = "off"
                 audit_result_index = len(backend_results)
                 audit_attempt_count += 1
                 (
@@ -13798,13 +15023,13 @@ def _run_generation_packet(
                     model_config,
                     context,
                     target_config,
-                    _audit_grounding_master_prompt(registry),
+                    _audit_grounding_retry_master_prompt(registry),
                     runtime_required,
                     max_new_tokens,
                     max_output_chars,
                     creativity_mode,
                     creative_strength,
-                    thinking_mode,
+                    "off",
                     node_id=node_id,
                     backend_options=audit_retry_options,
                     backend_results=backend_results,
@@ -14627,7 +15852,7 @@ class DiffusionGemmaMediaSampler:
             )
 
         if image is not None:
-            metadata["reference_image_count"] = 1
+            metadata["reference_image_count"] = _media_image_count(image)
             metadata["image_role"] = (
                 "identity_reference"
                 if synthesis_mode == "image_identity_video_control"
@@ -14792,7 +16017,7 @@ class DiffusionGemmaContextHub:
                     "ltx_frame_pair_attached": bool(first_attached and last_attached),
                     "ltx_frame_roles": roles,
                     "image_roles": image_roles,
-                    "reference_image_count": len(roles),
+                    "reference_image_count": _media_image_count(media_context.images),
                     "reference_image_backend_attached": bool(roles and media_context.images is not None),
                     "sampled_frame_count": _media_image_count(media_context.images),
                 }
@@ -14810,6 +16035,92 @@ class DiffusionGemmaContextHub:
                 context.warnings.append(note)
             context.media_metadata["warnings"] = context.warnings
         return (context, _json_dumps(_gemma_context_to_jsonable(context)), _gemma_context_preview(context))
+
+
+class DiffusionGemmaH3ReferencePolicy:
+    """Reusable dropdown rules for Ref2VA reference-role assignment."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "layout": (
+                    list(_MINIMAX_H3_REFERENCE_POLICY_CHOICES),
+                    {
+                        "default": "Auto (recommended)",
+                        "tooltip": "Auto derives a safe manifest from the ordered visual references carried by DG_CONTEXT. Contact-sheet choices treat the entire sheet as one Picture and prevent its grid or labels from becoming scene content.",
+                    },
+                ),
+                "expected_subject_count": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": _MINIMAX_H3_MAX_EXPECTED_SUBJECT_COUNT,
+                        "step": 1,
+                        "tooltip": "0 is Auto. For a primary subject plus K selected secondary contact-sheet entities, enter 1 + K. Repeated views of one entity still count once.",
+                    },
+                ),
+                "custom_manifest": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "dynamicPrompts": True,
+                        "tooltip": "Used only by Custom manifest. Write one exact <Picture N>, <Video N>, or <Audio N> role per line. Named dropdown layouts ignore this box.",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = (H3_REFERENCE_POLICY_TYPE, "STRING", "STRING")
+    RETURN_NAMES = ("reference_policy_config", "policy_json", "policy_preview")
+    FUNCTION = "build"
+    CATEGORY = OPTIONAL_CATEGORY
+    DESCRIPTION = (
+        "Assigns reusable MiniMax H3 Ref2VA reference roles without hand-writing the Context Hub manifest. "
+        "Connect it to the Director's H3 reference policy socket."
+    )
+
+    def build(
+        self,
+        layout: str = "Auto (recommended)",
+        expected_subject_count: int = 0,
+        custom_manifest: str = "",
+    ):
+        config = _make_h3_reference_policy_config(
+            layout,
+            custom_manifest,
+            expected_subject_count,
+        )
+        payload = _h3_reference_policy_config_to_dict(config)
+        resolved_layout = payload["layout"]
+        if resolved_layout == "custom_manifest":
+            preview = payload["custom_manifest"] or "Custom manifest is selected; enter at least one visual asset role."
+        elif resolved_layout == "one_picture_all_visual_attributes":
+            preview = _minimax_h3_reference_policy_manifest(config, 1)
+        elif resolved_layout in {
+            "primary_subject_environment_style",
+            "primary_subject_same_subject_contact_sheet",
+            "primary_subject_multi_entity_contact_sheet",
+        }:
+            preview = _minimax_h3_reference_policy_manifest(config, 2)
+        elif resolved_layout == "ordered_independent_subjects_objects":
+            preview = (
+                "At queue time, each ordered Picture becomes the authority for one independent subject or hero object. "
+                "Picture count is read from DG_CONTEXT."
+            )
+        else:
+            preview = (
+                "At queue time, Director reads the actual DG_CONTEXT inventory: one Picture becomes the complete visual "
+                "source; multiple Pictures become a primary reference plus ordered supporting references; attached Video "
+                "evidence receives motion/camera/temporal duties."
+            )
+        preview = (
+            f"Layout: {resolved_layout}\nExpected semantic Subjects: "
+            f"{payload['expected_subject_count'] or 'Auto'}\n{preview}"
+        )
+        return (config, _json_dumps(payload), preview)
 
 
 class DiffusionGemmaH3ReferenceContext:
@@ -14897,6 +16208,15 @@ class DiffusionGemmaH3ReferenceContext:
         )
         definitions = _minimax_h3_reference_definitions(normalized_manifest)
         manifest_reasons = _minimax_h3_reference_manifest_validation_reasons(normalized_manifest)
+        auto_manifest_pending = bool(
+            not normalized_manifest
+            and manifest_reasons == ["minimax_h3_ref_manifest_missing"]
+        )
+        if auto_manifest_pending:
+            # A blank inline manifest is now an intentional Auto request.  The
+            # Director resolves it from the real DG_CONTEXT inventory before
+            # cache lookup, grounding, or model dispatch.
+            manifest_reasons = []
         reference_image_count = (
             int(reference_images.shape[0])
             if getattr(reference_images, "shape", None) is not None and len(reference_images.shape) >= 4
@@ -14948,6 +16268,9 @@ class DiffusionGemmaH3ReferenceContext:
             {
                 "minimax_h3_mode": "ref2va",
                 "minimax_h3_reference_manifest": normalized_manifest,
+                "minimax_h3_reference_manifest_source": (
+                    "pending_auto" if auto_manifest_pending else "context_manifest"
+                ),
                 "minimax_h3_reference_manifest_preset": (
                     reference_manifest_preset
                     if str(reference_manifest_preset).strip().lower() in _MINIMAX_H3_REFERENCE_MANIFEST_PRESETS
@@ -14970,15 +16293,19 @@ class DiffusionGemmaH3ReferenceContext:
         manifest_picture_count = sum(tag.startswith("<Picture ") for tag, _description in definitions)
         manifest_video_count = sum(tag.startswith("<Video ") for tag, _description in definitions)
         manifest_audio_count = sum(tag.startswith("<Audio ") for tag, _description in definitions)
-        if reference_image_count and reference_image_count != manifest_picture_count:
+        if (
+            normalized_manifest
+            and reference_image_count
+            and reference_image_count != manifest_picture_count
+        ):
             context.warnings.append(
                 f"DiffusionGemma received {reference_image_count} reference picture(s) for analysis, while the manifest declares {manifest_picture_count}; the native H3 connections remain authoritative."
             )
-        if reference_video is not None and manifest_video_count != 1:
+        if normalized_manifest and reference_video is not None and manifest_video_count != 1:
             context.warnings.append(
                 f"The analysis socket inspects one reference video as <Video 1>, while the manifest declares {manifest_video_count}; describe additional videos in the manifest or visual_description and connect them directly to native H3."
             )
-        elif manifest_video_count > 1:
+        elif normalized_manifest and manifest_video_count > 1:
             context.warnings.append(
                 "DiffusionGemma can inspect only <Video 1> through this context node; additional declared videos still connect directly to native H3 and rely on their manifest roles."
             )
@@ -14994,6 +16321,8 @@ class DiffusionGemmaH3ReferenceContext:
         )
         if normalized_manifest:
             preview += "\nH3 reference manifest:\n" + normalized_manifest
+        elif auto_manifest_pending:
+            preview += "\nH3 reference roles: Auto — Director will derive them from the attached visual references at queue time."
         return (context, _json_dumps(_gemma_context_to_jsonable(context)), preview)
 
 
@@ -15573,7 +16902,7 @@ class DiffusionGemmaMiniMaxH3TargetProfile:
                         "min": 1,
                         "max": _MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT,
                         "step": 1,
-                        "tooltip": "Used only when dialogue_mode is required. One line is one complete <d>[Language] ...</d> utterance with an (Sx) speaker cue.",
+                        "tooltip": "Used only when dialogue_mode is required. One line is one complete <d>[Language] ...</d> utterance with a numbered cue such as (S1).",
                     },
                 ),
                 "dialogue_guidance": (
@@ -15798,7 +17127,7 @@ class DiffusionGemmaTargetProfile:
                         "min": 1,
                         "max": _MINIMAX_H3_MAX_DIALOGUE_LINE_COUNT,
                         "step": 1,
-                        "tooltip": "Used only when dialogue_mode is required. One line is one complete <d>[Language] ...</d> utterance with an (Sx) speaker cue.",
+                        "tooltip": "Used only when dialogue_mode is required. One line is one complete <d>[Language] ...</d> utterance with a numbered cue such as (S1).",
                     },
                 ),
                 "minimax_h3_dialogue_guidance": (
@@ -16374,6 +17703,13 @@ class DiffusionGemmaCoTGenerator:
                 ),
             },
             "optional": {
+                "grounding_guard_mode": (
+                    ["inherit", "off", "audit", "strict"],
+                    {
+                        "default": "inherit",
+                        "tooltip": "Direct per-Director override. Inherit uses a connected Grounding Guard Settings node, or audit when that socket is disconnected. Choose off for fast iteration; audit/strict add visual evidence validation and may add model calls.",
+                    },
+                ),
                 "grounding_guard_config": (GROUNDING_GUARD_TYPE,),
                 "measured_audio_report_json": (
                     "STRING",
@@ -16382,6 +17718,12 @@ class DiffusionGemmaCoTGenerator:
                         "multiline": True,
                         "forceInput": True,
                         "tooltip": "Connect the compact report from Music Audition + QC after ACE-Step renders. Director will choreograph the LTX shot around the selected waveform's measured pulse, transient density, tonal stability, and excerpt timing instead of guessing from requested metadata.",
+                    },
+                ),
+                "h3_reference_policy": (
+                    H3_REFERENCE_POLICY_TYPE,
+                    {
+                        "tooltip": "Optional H3 Reference Policy dropdown. A connected named policy overrides stale Context Hub manifest text. Leave disconnected for automatic role assignment from attached Ref2VA media.",
                     },
                 ),
             },
@@ -16428,16 +17770,29 @@ class DiffusionGemmaCoTGenerator:
         max_new_tokens: int = 1024,
         director_cache_mode: str = "reuse",
         grounding_guard_config: GroundingGuardConfig | dict[str, Any] | str | None = None,
+        grounding_guard_mode: str = "inherit",
         measured_audio_report_json: str = "",
         unique_id: str | None = None,
+        h3_reference_policy: H3ReferencePolicyConfig | dict[str, Any] | str | None = None,
     ):
         director_start = time.perf_counter()
         cache_mode = _normalize_director_cache_mode(director_cache_mode)
         runtime_config = _runtime_config_with_temperature(model_config, temperature)
         guard = normalize_grounding_guard_config(grounding_guard_config)
+        guard_mode_override = str(grounding_guard_mode or "inherit").strip().lower()
+        if guard_mode_override in {"off", "audit", "strict"}:
+            guard = normalize_grounding_guard_config(
+                guard,
+                mode=guard_mode_override,
+            )
         director_context = _context_with_measured_audio_report(
             gemma_context,
             measured_audio_report_json,
+        )
+        director_context = _context_with_minimax_h3_reference_policy(
+            director_context,
+            target_profile_config,
+            h3_reference_policy,
         )
         metrics = _new_director_runtime_metrics(cache_mode)
         metric_token = _CURRENT_DIRECTOR_RUNTIME.set(metrics)
@@ -17766,6 +19121,7 @@ class DiffusionGemmaJSONSplitter:
         "STRING",
         "STRING",
         "STRING",
+        "STRING",
     )
     RETURN_NAMES = (
         "ltx_prompt",
@@ -17784,6 +19140,7 @@ class DiffusionGemmaJSONSplitter:
         "minimax_h3_prompt",
         "candidate_ltx_prompt",
         "candidate_negative_prompt",
+        "candidate_minimax_h3_prompt",
     )
     FUNCTION = "split"
     CATEGORY = CATEGORY
@@ -17835,10 +19192,11 @@ class DiffusionGemmaJSONSplitter:
             8000,
         )
         # Preserve diagnostic copies before the fail-closed routing outputs are
-        # blanked. These appended sockets are preview-only: native generation
-        # must continue to consume slots 0/2 through a Generation Gate.
+        # blanked. These appended sockets are diagnostic or explicit-policy
+        # inputs: native generation must continue through a Generation Gate.
         candidate_ltx_prompt = ltx_prompt
         candidate_negative_prompt = negative_prompt
+        candidate_minimax_h3_prompt = minimax_h3_prompt
         target_dict = _target_profile_config_to_dict(target)
         project_aspect_override = str(resolution_aspect_ratio_override or "").strip()
         requested_resolution_aspect_ratio = (
@@ -17909,6 +19267,11 @@ class DiffusionGemmaJSONSplitter:
                     if candidate_negative_prompt
                     else ""
                 ),
+                "candidate_minimax_h3_prompt_sha256": (
+                    hashlib.sha256(candidate_minimax_h3_prompt.encode("utf-8")).hexdigest()
+                    if candidate_minimax_h3_prompt
+                    else ""
+                ),
                 "splitter_timing": {
                     "split_seconds": round(time.perf_counter() - split_start, 3),
                     "input_chars": len(str(final_json or "")),
@@ -17932,6 +19295,7 @@ class DiffusionGemmaJSONSplitter:
             minimax_h3_prompt,
             candidate_ltx_prompt,
             candidate_negative_prompt,
+            candidate_minimax_h3_prompt,
         )
 
 
@@ -18027,6 +19391,13 @@ class DiffusionGemmaGenerationGate:
             },
             "optional": {
                 "metadata_json": ("STRING", {"default": "", "multiline": True, "forceInput": True}),
+                "validation_policy": (
+                    ["strict", "warn_and_continue"],
+                    {
+                        "default": "strict",
+                    "tooltip": "Strict blocks every validator failure. Warn and continue permits a non-empty MiniMax-H3 candidate when every remaining failure comes from the MiniMax-H3 validator; Grounding Guard and non-H3 failures always remain blocking.",
+                    },
+                ),
             },
         }
 
@@ -18035,7 +19406,13 @@ class DiffusionGemmaGenerationGate:
     FUNCTION = "gate"
     CATEGORY = CATEGORY
 
-    def gate(self, prompt: str, ready_for_generation: bool, metadata_json: str = ""):
+    def gate(
+        self,
+        prompt: str,
+        ready_for_generation: bool,
+        metadata_json: str = "",
+        validation_policy: str = "strict",
+    ):
         metadata = _extract_json_object(metadata_json) or {}
         guard_blocked, guard_reasons, guard_report = _strict_grounding_guard_block(
             metadata
@@ -18064,16 +19441,33 @@ class DiffusionGemmaGenerationGate:
                 message += f" Guard details: {diagnostic_text}."
             message += " Fix the grounding issue and queue again."
             raise ValueError(message)
-        if not bool(ready_for_generation):
-            blocked_reasons = _reason_strings(metadata.get("blocked_reasons"))
+        candidate_prompt = str(prompt or "")
+        blocked_reasons = _reason_strings(metadata.get("blocked_reasons"))
+        policy = (
+            "warn_and_continue"
+            if str(validation_policy or "").strip().casefold() == "warn_and_continue"
+            else "strict"
+        )
+        h3_warning_override = bool(
+            policy == "warn_and_continue"
+            and candidate_prompt.strip()
+            and blocked_reasons
+            and all(reason.startswith("minimax_h3_") for reason in blocked_reasons)
+        )
+        if not bool(ready_for_generation) and not h3_warning_override:
             details = " ".join(_friendly_generation_block_reasons(blocked_reasons, metadata))
             message = "DiffusionGemma blocked generation because the prompt did not pass validation."
             if details:
                 message += f" Fix these issues and queue again: {details}"
             raise ValueError(message)
-        if not str(prompt or "").strip():
+        if not candidate_prompt.strip():
             raise ValueError("DiffusionGemma blocked generation because the validated prompt is empty.")
-        return (str(prompt),)
+        if h3_warning_override:
+            _dg_log(
+                "MiniMax-H3 validation warning override passed a non-empty candidate. reasons=%s",
+                ",".join(blocked_reasons),
+            )
+        return (candidate_prompt,)
 
 
 class DiffusionGemmaBranchGenerationGate:
@@ -18088,12 +19482,19 @@ class DiffusionGemmaBranchGenerationGate:
     FUNCTION = "gate"
     CATEGORY = CATEGORY
 
-    def gate(self, prompt: str, ready_for_generation: bool, metadata_json: str = ""):
+    def gate(
+        self,
+        prompt: str,
+        ready_for_generation: bool,
+        metadata_json: str = "",
+        validation_policy: str = "strict",
+    ):
         try:
             validated_prompt = DiffusionGemmaGenerationGate().gate(
                 prompt,
                 ready_for_generation,
                 metadata_json,
+                validation_policy,
             )[0]
         except ValueError as exc:
             # A message-less ExecutionBlocker prevents only consumers of the
@@ -18107,7 +19508,17 @@ class DiffusionGemmaBranchGenerationGate:
                 "its CoT Generator, queue it, then return the setting to reuse."
             )
             return (ExecutionBlocker(None), status, False)
-        return (validated_prompt, "DiffusionGemma branch is ready for generation.", True)
+        if (
+            not bool(ready_for_generation)
+            and str(validation_policy or "").strip().casefold() == "warn_and_continue"
+        ):
+            status = (
+                "DiffusionGemma branch continued with MiniMax-H3 validation warnings "
+                "under the selected policy."
+            )
+        else:
+            status = "DiffusionGemma branch is ready for generation."
+        return (validated_prompt, status, True)
 
 
 class DiffusionGemmaPromptBuilder:
@@ -18901,6 +20312,7 @@ class TextOutput:
 NODE_CLASS_MAPPINGS = {
     "DiffusionGemmaModelLoader": DiffusionGemmaModelLoader,
     "DiffusionGemmaContextHub": DiffusionGemmaContextHub,
+    "DiffusionGemmaH3ReferencePolicy": DiffusionGemmaH3ReferencePolicy,
     "DiffusionGemmaH3ReferenceContext": DiffusionGemmaH3ReferenceContext,
     "DiffusionGemmaReferencePrep": DiffusionGemmaReferencePrep,
     "DiffusionGemmaH3ReferencePairPrep": DiffusionGemmaH3ReferencePairPrep,
@@ -18920,6 +20332,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "DiffusionGemmaModelLoader": "DiffusionGemma Model Loader (Advanced)",
     "DiffusionGemmaContextHub": "DiffusionGemma Context Hub",
+    "DiffusionGemmaH3ReferencePolicy": "DiffusionGemma H3 Reference Policy",
     "DiffusionGemmaH3ReferenceContext": "DiffusionGemma H3 Reference Context",
     "DiffusionGemmaReferencePrep": "DiffusionGemma Reference Prep",
     "DiffusionGemmaH3ReferencePairPrep": "DiffusionGemma H3 Reference Pair Prep",

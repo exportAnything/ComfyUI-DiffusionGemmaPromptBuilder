@@ -258,14 +258,16 @@ def test_minimax_h3_contract_and_splitter_compatibility():
         "minimax_h3_prompt",
         "candidate_ltx_prompt",
         "candidate_negative_prompt",
+        "candidate_minimax_h3_prompt",
     )
-    assert len(result) == 16, result
+    assert len(result) == 17, result
     assert result[13] == h3_prompt, result[13]
     assert "\n\noverall_soundscape:" in result[13], result[13]
     assert "\n\nnon_diegetic_music:" in result[13], result[13]
     assert result[0] == "", result[0]
     assert result[1] == "", result[1]
     assert result[2] == "", result[2]
+    assert result[16] == h3_prompt, result[16]
     assert result[8] is True, _metadata(result)
     assert result[12] is True, _metadata(result)
     assert result[14] == "", result[14]

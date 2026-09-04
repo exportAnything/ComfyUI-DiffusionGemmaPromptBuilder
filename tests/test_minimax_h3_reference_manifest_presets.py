@@ -143,6 +143,8 @@ class MiniMaxH3ReferenceManifestPresetTests(unittest.TestCase):
                 "custom",
                 "1 image - all visual attributes",
                 "2 images - subject + environment/style",
+                "2 images - main subject + same-subject contact sheet",
+                "2 images - main subject + multi-entity contact sheet",
             ],
         )
         self.assertEqual(config["default"], "custom")
@@ -331,6 +333,88 @@ class MiniMaxH3ReferenceManifestPresetTests(unittest.TestCase):
             "minimax_h3_non_diegetic_music_invalid",
             self.ref2va_validation_reasons(prompt),
         )
+
+    def test_multi_entity_contact_sheet_enforces_subject_source_bindings(self) -> None:
+        manifest = self.nodes._resolve_minimax_h3_reference_manifest(
+            "",
+            "2 images - main subject + multi-entity contact sheet",
+        )
+        invalid = self.valid_ref2va_prompt(subject_count=2, picture_count=2)
+        invalid_reasons = self.nodes._minimax_h3_ref2va_validation_reasons(
+            invalid,
+            12.0,
+            "Create exactly two shots in a quiet train compartment.",
+            "auto_scene_audio",
+            8000,
+            manifest,
+            "2",
+            "required",
+            2,
+            "Mara says We leave at dawn, then says Then we are ready.",
+            minimax_h3_expected_subject_count=2,
+        )
+        self.assertIn(
+            "minimax_h3_ref_contact_sheet_subject_source_invalid",
+            invalid_reasons,
+        )
+
+        valid = invalid.replace(
+            "derive from <Picture 1> and <Picture 2>",
+            "derive from <Picture 1>",
+        ).replace(
+            "derived from <Picture 1> and <Picture 2>",
+            "derived from <Picture 1>",
+        ).replace(
+            "A recurring blue geometric compartment fixture with stable brass trim derived from <Picture 1>.",
+            "A recurring blue geometric compartment fixture with stable brass trim derived from <Picture 2>.",
+        )
+        valid_reasons = self.nodes._minimax_h3_ref2va_validation_reasons(
+            valid,
+            12.0,
+            "Create exactly two shots in a quiet train compartment.",
+            "auto_scene_audio",
+            8000,
+            manifest,
+            "2",
+            "required",
+            2,
+            "Mara says We leave at dawn, then says Then we are ready.",
+            minimax_h3_expected_subject_count=2,
+        )
+        self.assertEqual(valid_reasons, [])
+
+    def test_contact_sheet_layout_language_is_rejected_from_timeline(self) -> None:
+        manifest = self.nodes._resolve_minimax_h3_reference_manifest(
+            "",
+            "2 images - main subject + multi-entity contact sheet",
+        )
+        prompt = self.valid_ref2va_prompt(subject_count=2, picture_count=2).replace(
+            "derive from <Picture 1> and <Picture 2>",
+            "derive from <Picture 1>",
+        ).replace(
+            "derived from <Picture 1> and <Picture 2>",
+            "derived from <Picture 1>",
+        ).replace(
+            "A recurring blue geometric compartment fixture with stable brass trim derived from <Picture 1>.",
+            "A recurring blue geometric compartment fixture with stable brass trim derived from <Picture 2>.",
+        ).replace(
+            "Realistic live-action practical film photography",
+            "A contact-sheet grid remains visible behind them. Realistic live-action practical film photography",
+        )
+        reasons = self.nodes._minimax_h3_ref2va_validation_reasons(
+            prompt,
+            12.0,
+            "Create exactly two shots in a quiet train compartment.",
+            "auto_scene_audio",
+            8000,
+            manifest,
+            "2",
+            "required",
+            2,
+            "Mara says We leave at dawn, then says Then we are ready.",
+            minimax_h3_expected_subject_count=2,
+        )
+        self.assertIn("minimax_h3_ref_contact_sheet_layout_transfer_invalid", reasons)
 
 
 if __name__ == "__main__":

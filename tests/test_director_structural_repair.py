@@ -107,6 +107,85 @@ class DirectorStructuralRepairTests(unittest.TestCase):
         self.assertIn("removed_trailing_commas:1", repairs)
         self.assertEqual(parsed["minimax_h3_prompt"], "unchanged")
 
+    def test_live_t2va_invalid_dialogue_closer_escape_is_recovered(self) -> None:
+        raw = r'''<|final_json|>
+{
+  "minimax_h3_prompt": "integrated_multimodal_description: [Shot 1] 2D hand-drawn cel animation, preserve drawn linework, cel shading, stylized proportions, and design continuity across every cut, no live action, photorealism, or 3D CGI. A young girl with wide, determined eyes clutches a tattered teddy bear to her chest, surrounded by a circle of shadowy, menacing enemies in a dim alley. The girl looks up with a defiant smirk and says, (S1) <d lang=\"English\">maybe you haven't met my friend yet...\</d>. The camera performs a slow zoom-in on her face to capture her growing resolve.\n\n[Shot 2] At 00:03.500 the camera cuts to the enemies, a group of figures with distorted features leaning back and pointing, erupt in mocking laughter. The camera is a static low-angle shot to emphasize their perceived dominance.\n\n[Shot 3] At 00:06.000 the smash cuts to a wide shot of the girl in the center of the frame, holding the teddy bear high. She screams with intense energy, (S2) <d lang=\"English\">TEDDY BEAR ACTIVATE</</d> as she hurls the bear into the night sky. The camera tracks the bear upward with a rapid tilt movement.\n\n[Shot 4] At 00:08.200 the camera cuts to the bear mid-air, which rapidly morphs with shifting mechanical plates and glowing blue circuitry, revealing a massive teddy bear-battle cyborg. The cyborg descends rapidly and lands with a heavy, metallic thud on its feet directly behind the girl, sending up a cloud of dust. The final frame holds on the girl standing confidently in front of the towering cyborg in a wide shot composition.\n\noverall_soundscape: Distant echoing laughter, the whistle of the bear being thrown, mechanical whirring during the transformation, and a heavy resonant metallic impact as the cyborg hits the ground.\n\nnon_diegetic_music: High-tension orchestral swell that builds during the throw and a sudden, powerful brass hit when the cyborg lands."
+}
+<|end_final_json|>'''
+        brief = (
+            "2d anime of a young girl holding a teddy bear surrounded by enemies. "
+            "She states maybe you haven't met my friend yet. She screams TEDDY BEAR "
+            "ACTIVATE as the bear transforms into a teddy bear-battle cyborg. "
+            "No subtitles or words."
+        )
+        packet, parse_valid, warning = self.nodes.repair_or_salvage_prompt_packet(
+            raw,
+            self.nodes.GemmaContext(
+                user_prompt=brief,
+                source="none",
+                media_metadata={"source": "none", "minimax_h3_mode": "t2va"},
+            ),
+            self.h3_target(),
+        )
+        self.assertTrue(parse_valid)
+        self.assertEqual(warning, "")
+        self.assertEqual(packet["ltx_prompt"], "")
+        self.assertEqual(packet["ideogram_prompt"], "")
+        self.assertEqual(packet["negative_prompt"], "")
+        self.assertEqual(packet["scene_segments"], [])
+        self.assertIn("maybe you haven't met my friend yet", packet["minimax_h3_prompt"])
+        self.assertNotIn(r"\</d>", packet["minimax_h3_prompt"])
+        self.assertNotIn("lang=", packet["minimax_h3_prompt"])
+        self.assertNotIn("</</d>", packet["minimax_h3_prompt"])
+        self.assertEqual(packet["minimax_h3_prompt"].count("<d>"), 2)
+        self.assertEqual(packet["minimax_h3_prompt"].count("</d>"), 2)
+        validation_reasons = self.nodes._minimax_h3_prompt_validation_reasons(
+            packet["minimax_h3_prompt"],
+            10.0,
+            "2d anime girl; no subtitles or words",
+        )
+        self.assertNotIn("minimax_h3_dialogue_tags_invalid", validation_reasons)
+        self.assertNotIn("minimax_h3_timeline_invalid", validation_reasons)
+        metadata = packet["metadata"]
+        self.assertFalse(metadata["model_output_json_parse_valid"])
+        self.assertTrue(metadata["deterministic_transport_repair"])
+        self.assertIn(
+            "removed_invalid_h3_dialogue_closer_json_escape:1",
+            metadata["deterministic_transport_repairs"],
+        )
+        self.assertEqual(
+            self.nodes._minimax_h3_prompt_validation_reasons(
+                packet["minimax_h3_prompt"],
+                10.0,
+                brief,
+            ),
+            [],
+        )
+
+    def test_h3_dialogue_closer_escape_recovery_rejects_non_single_key_packets(self) -> None:
+        canonical = (
+            "integrated_multimodal_description: [Shot 1] A locked camera holds as (S1) "
+            r"<d>[English] hello\</d>. The final frame holds on the centered subject.\n\n"
+            r"overall_soundscape: N/A\n\nnon_diegetic_music: N/A"
+        )
+        for raw in (
+            '{"minimax_h3_prompt":"' + canonical + '","metadata":{}}',
+            '{"minimax_h3_prompt":"' + canonical + '","minimax_h3_prompt":"duplicate"}',
+            '{"minimax_h3_prompt":"' + canonical.replace("hello", 'hello "ambiguous"') + '"}',
+        ):
+            with self.subTest(raw=raw[-80:]):
+                packet, parse_valid, warning = self.nodes.repair_or_salvage_prompt_packet(
+                    raw,
+                    self.context(),
+                    self.h3_target(),
+                )
+                self.assertFalse(parse_valid)
+                self.assertTrue(warning)
+                self.assertFalse(
+                    packet.get("metadata", {}).get("deterministic_transport_repair", False)
+                )
+
     def test_duplicate_keys_are_never_deterministically_repaired(self) -> None:
         raw = (
             '{"minimax_h3_prompt":"first","minimax_h3_prompt":"second",'

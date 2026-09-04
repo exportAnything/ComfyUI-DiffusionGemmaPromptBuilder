@@ -260,8 +260,12 @@ class MiniMaxH3DialogueTests(unittest.TestCase):
             minimax_h3_dialogue_line_count=2,
         )
         self.assertIn("<Subject 1> (S1)", model_prompt)
-        self.assertIn("repeat the speaking '<Subject N> (Sx)' pair", model_prompt)
-        self.assertIn("never use a bare (Sx) after multiple Subject tags", model_prompt)
+        self.assertIn("repeat the speaking '<Subject N> (S1)' pair", model_prompt)
+        self.assertIn("never output literal (Sx)", model_prompt)
+        self.assertIn(
+            "never output literal (Sx) or use a bare numbered cue after multiple Subject tags",
+            model_prompt,
+        )
 
         refinement_prompt = self.nodes._build_minimax_h3_refinement_prompt(
             "Create a two-image reference sequence with two spoken lines.",
@@ -276,9 +280,13 @@ class MiniMaxH3DialogueTests(unittest.TestCase):
             minimax_h3_dialogue_line_count=2,
             native_prompt_only=True,
         )
-        self.assertIn("'<Subject N> (Sx)'", refinement_prompt)
+        self.assertIn("'<Subject N> (S1)'", refinement_prompt)
+        self.assertIn("never output literal (Sx)", refinement_prompt)
         self.assertIn("repeat that pair for every line", refinement_prompt)
-        self.assertIn("never use a bare (Sx) after multiple Subject tags", refinement_prompt)
+        self.assertIn(
+            "never output literal (Sx) or use a bare numbered cue after multiple Subject tags",
+            refinement_prompt,
+        )
 
     def test_t2va_required_off_and_auto_modes(self) -> None:
         prompt = self.t2va_prompt()
@@ -418,6 +426,64 @@ class MiniMaxH3DialogueTests(unittest.TestCase):
                     self.assertEqual(repaired_again, canonical)
                     self.assertEqual(second_repairs, [])
 
+    def test_t2va_dialogue_transport_repairs_live_lang_attribute_and_duplicate_close(self) -> None:
+        canonical = self.one_shot_t2va_prompt()
+        live_candidate = canonical.replace(
+            "<d>[English]",
+            '<d lang="English">',
+        ).replace("</d>", "</</d>")
+
+        normalized = self.nodes._normalize_minimax_h3_prompt(live_candidate, "t2va")
+        contract_repaired, contract_repairs = (
+            self.nodes._repair_minimax_h3_t2va_contract_transport(
+                normalized,
+                "t2va",
+            )
+        )
+        repaired, repairs = self.nodes._repair_minimax_h3_dialogue_transport(
+            contract_repaired,
+            "t2va",
+        )
+
+        self.assertEqual(contract_repairs, [])
+        self.assertEqual(repaired, canonical)
+        self.assertEqual(
+            repairs,
+            [
+                "canonicalized_dialogue_language_attribute",
+                "canonicalized_dialogue_duplicate_prefix_close",
+            ],
+        )
+        self.assertEqual(repaired.count("(S1)"), canonical.count("(S1)"))
+        self.assertEqual(repaired.count("(S2)"), canonical.count("(S2)"))
+        self.assertEqual(
+            self.validation_reasons(repaired, mode="required", shot_count="1"),
+            [],
+        )
+
+        repaired_again, second_repairs = self.nodes._repair_minimax_h3_dialogue_transport(
+            repaired,
+            "t2va",
+        )
+        self.assertEqual(repaired_again, canonical)
+        self.assertEqual(second_repairs, [])
+
+    def test_dialogue_transport_rejects_conflicting_attribute_and_body_languages(self) -> None:
+        canonical = self.one_shot_t2va_prompt()
+        ambiguous = canonical.replace(
+            "<d>[English]",
+            '<d lang="English">[French]',
+            1,
+        )
+
+        repaired, repairs = self.nodes._repair_minimax_h3_dialogue_transport(
+            ambiguous,
+            "t2va",
+        )
+
+        self.assertEqual(repaired, ambiguous)
+        self.assertEqual(repairs, [])
+
     def test_dialogue_transport_leaves_ambiguous_unbalanced_and_nested_markup_unchanged(self) -> None:
         for h3_mode, canonical in (
             ("t2va", self.t2va_prompt()),
@@ -506,6 +572,155 @@ class MiniMaxH3DialogueTests(unittest.TestCase):
             )
             self.assertIn("minimax_h3_dialogue_tags_invalid", reasons)
             self.assertNotIn("minimax_h3_dialogue_count_mismatch", reasons)
+
+    def test_t2va_contract_transport_repairs_the_attached_failure_without_rewriting_it(self) -> None:
+        brief = (
+            "2d anime of a young girl holding a teddy bear surrounded by enemies.  She states: "
+            "\"maybe you haven't met my friend yet...\"  The camera cuts to a her enemies - they are laughing "
+            "at the girl.  Smash Cut to a wide shot of the same girl holding her teddy bear - she screams: "
+            "\"TEDDY BEAR ACTIVATE\" as she throws him up into the sky.  Just then, the teddy bear morphs in "
+            "mid-air into a teddy bear-battle cyborg and lands heavy on it's metallic feet just behind the girl. "
+            "No subtitles or words."
+        )
+        candidate = (
+            "integrated_multimodal_description: [Shot 1] 2D hand-drawn cel animation, preserve drawn linework, "
+            "cel shading, stylized proportions, and design continuity across every cut, no live action, "
+            "photorealism, or 3D CGI. A young girl with determined eyes stands in a dark urban alleyway, "
+            "clutching a tattered teddy bear to her chest. Shadowy, menacing enemies surround her in a circle. "
+            "The girl looks up with a slight smirk and says (Sx: Girl) <d>English>maybe you haven't met my friend "
+            "yet...</d>. The camera performs a slow dramatic zoom-in on her face.\n"
+            "[Shot 2] At 00:03.500, the camera cuts to a medium shot of the enemies; they are jagged figures with "
+            "glowing eyes, laughing hysterically and pointing at the small girl. The camera uses a handheld-style "
+            "shake to emphasize their chaotic energy.\n"
+            "[Shot 3] At 00:06.000, the camera cuts to a wide shot of the girl in the center of the frame. She "
+            "raises the teddy bear high and screams (Sx: Girl) <d>English>TEDDY BEAR ACTIVATE</d> as she flurls the "
+            "toy into the night sky. The camera tilts upward rapidly to follow the bear's arc.\n"
+            "[Shot 4] At 00:07.500, the teddy bear morphs in mid-air, unfolding into mechanical plates and glowing "
+            "blue circuits, transforming into a massive metallic teddy bear-battle cyborg. The cyborg descends and "
+            "lands with a heavy metallic thud on its feet directly behind the girl, causing the ground to crack. "
+            "The final frame holds on a wide shot of the girl standing confidently in front of the towering cyborg "
+            "as the enemies recoil.\n\n"
+            "overall_soundscape: Wind whistling through the alley, the mocking laughter of the enemies, the girl's "
+            "defiant scream, mechanical whirring and clicking during transformation, and a thunderous metallic "
+            "impact as the cyborg hits the ground.\n\n"
+            "non_diegetic_music: A tense orchestral swell that builds in intensity, culminating in a heavy, "
+            "cinematic brass drop when the bear transforms and lands."
+        )
+        normalized = self.nodes._normalize_minimax_h3_prompt(candidate, "t2va")
+        repaired, repairs = self.nodes._repair_minimax_h3_t2va_contract_transport(
+            normalized,
+            "t2va",
+        )
+        repaired, dialogue_repairs = self.nodes._repair_minimax_h3_dialogue_transport(
+            repaired,
+            "t2va",
+        )
+
+        self.assertEqual(
+            set(repairs),
+            {
+                "canonicalized_timed_cut_openers",
+                "restored_dialogue_language_brackets",
+                "canonicalized_dialogue_speaker_ids",
+            },
+        )
+        self.assertEqual(dialogue_repairs, [])
+        self.assertEqual(repaired.count("(S1)"), 2)
+        self.assertNotIn("(Sx", repaired)
+        self.assertIn("<d>[English]maybe you haven't met my friend yet...</d>", repaired)
+        self.assertIn(
+            "[Shot 4] At 00:07.500, the shot cuts to: the teddy bear morphs",
+            repaired,
+        )
+        self.assertIn("teddy bear-battle cyborg", repaired)
+        self.assertFalse(self.nodes._minimax_h3_battle_intent_requested(brief))
+        self.assertEqual(
+            self.nodes._minimax_h3_prompt_validation_reasons(
+                repaired,
+                10.0,
+                brief,
+            ),
+            [],
+        )
+
+        repaired_again, second_repairs = (
+            self.nodes._repair_minimax_h3_t2va_contract_transport(repaired, "t2va")
+        )
+        self.assertEqual(repaired_again, repaired)
+        self.assertEqual(second_repairs, [])
+
+    def test_t2va_contract_transport_leaves_ambiguous_bare_speakers_unchanged(self) -> None:
+        ambiguous = self.one_shot_t2va_prompt().replace("(S1)", "(Sx)").replace(
+            "(S2)",
+            "(Sx)",
+        )
+        repaired, repairs = self.nodes._repair_minimax_h3_t2va_contract_transport(
+            ambiguous,
+            "t2va",
+        )
+        self.assertEqual(repaired, ambiguous)
+        self.assertEqual(repairs, [])
+
+    def test_t2va_contract_transport_never_rewrites_cue_like_spoken_text(self) -> None:
+        prompt = self.one_shot_t2va_prompt().replace(
+            "We leave at dawn.",
+            "The literal token (Sx: Stage note) stays in my words.",
+        ).replace(
+            "and Ivo (S2) replies",
+            "and Ivo replies",
+        )
+        repaired, _repairs = self.nodes._repair_minimax_h3_t2va_contract_transport(
+            prompt,
+            "t2va",
+        )
+        self.assertIn("<d>[English] The literal token (Sx: Stage note) stays", repaired)
+
+    def test_timed_smash_cut_alias_is_canonical_and_idempotent(self) -> None:
+        timeline = (
+            "[Shot 1] A locked wide shot holds. "
+            "[Shot 2] At 00:04.000, SMASH CUT TO: A close-up reveals the switch."
+        )
+        repaired = self.nodes._repair_minimax_h3_timed_cut_openers(timeline)
+        self.assertIn(
+            "[Shot 2] At 00:04.000, the camera hard cuts to A close-up",
+            repaired,
+        )
+        self.assertEqual(
+            self.nodes._repair_minimax_h3_timed_cut_openers(repaired),
+            repaired,
+        )
+
+    def test_live_t2va_smash_cut_without_comma_is_canonical_and_idempotent(self) -> None:
+        timeline = (
+            "[Shot 1] A slow zoom holds on the girl. "
+            "[Shot 2] At 00:06.000 the smash cuts to a wide shot as she throws the bear."
+        )
+        repaired = self.nodes._repair_minimax_h3_timed_cut_openers(timeline)
+        self.assertIn(
+            "[Shot 2] At 00:06.000, the camera hard cuts to a wide shot",
+            repaired,
+        )
+        self.assertEqual(
+            self.nodes._repair_minimax_h3_timed_cut_openers(repaired),
+            repaired,
+        )
+
+    def test_battle_intent_ignores_character_labels_but_keeps_real_combat(self) -> None:
+        self.assertFalse(
+            self.nodes._minimax_h3_battle_intent_requested(
+                "A teddy bear-battle cyborg lands behind the girl."
+            )
+        )
+        self.assertFalse(
+            self.nodes._minimax_h3_battle_intent_requested(
+                "A portrait introduces the battle cyborg design."
+            )
+        )
+        self.assertTrue(
+            self.nodes._minimax_h3_battle_intent_requested(
+                "Two knights battle in the courtyard."
+            )
+        )
 
     @staticmethod
     def dialogue_patch_payload(records: list[dict], **extra: object) -> str:
