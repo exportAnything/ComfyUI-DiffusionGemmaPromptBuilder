@@ -11,6 +11,7 @@ node class, return tuple, or saved-workflow contract.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -423,6 +424,142 @@ class AdvertisementMasterContract:
         return _json(contract), campaign_id, status, True, lane_count, reference_manifest
 
 
+class AdvertisementMasterContractV2(AdvertisementMasterContract):
+    """Keep H3 pass length separate from the Director-authored native-shot cap."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        base = AdvertisementMasterContract.INPUT_TYPES()
+        required = dict(base["required"])
+        required["max_h3_native_shot_seconds"] = (
+            "FLOAT",
+            {
+                "default": 5.0,
+                "min": 2.0,
+                "max": 15.0,
+                "step": 0.5,
+                "tooltip": (
+                    "Maximum duration of one Director-authored native [Shot N] block. "
+                    "This is independent from the 15-second H3 generation-pass ceiling."
+                ),
+            },
+        )
+        required["h3_generation_pass_target_seconds"] = (
+            "FLOAT",
+            {
+                "default": 10.0,
+                "min": 7.5,
+                "max": 15.0,
+                "step": 2.5,
+                "tooltip": (
+                    "Preferred H3 generation-pass duration. The planner favors the corresponding lane count "
+                    "while the Project Master retains the hard 15-second ceiling."
+                ),
+            },
+        )
+        return {"required": required}
+
+    DESCRIPTION = (
+        "Advertisement v2 master contract. It preserves the internal H3 generation-pass ceiling, binds an "
+        "automatic native-shot cap, and records the preferred continuity-oriented pass count for the v2 planner."
+    )
+
+    def build(
+        self,
+        campaign_contract_json: str,
+        reference_contract_json: str,
+        soundtrack_contract_json: str,
+        project_manifest_json: str,
+        performer_hero_sha256: str,
+        performer_contact_sheet_sha256: str,
+        product_package_sha256: str,
+        master_audio_sha256: str,
+        native_shot_count: int,
+        boundary_mode: str,
+        max_h3_native_shot_seconds: float,
+        h3_generation_pass_target_seconds: float,
+    ):
+        base = super().build(
+            campaign_contract_json=campaign_contract_json,
+            reference_contract_json=reference_contract_json,
+            soundtrack_contract_json=soundtrack_contract_json,
+            project_manifest_json=project_manifest_json,
+            performer_hero_sha256=performer_hero_sha256,
+            performer_contact_sheet_sha256=performer_contact_sheet_sha256,
+            product_package_sha256=product_package_sha256,
+            master_audio_sha256=master_audio_sha256,
+            native_shot_count=native_shot_count,
+            boundary_mode=boundary_mode,
+        )
+        contract = _parse_object(base[0], "advertisement_contract_json")
+        maximum_native = _positive(
+            max_h3_native_shot_seconds, "max_h3_native_shot_seconds"
+        )
+        if not 2.0 <= maximum_native <= 15.0:
+            raise ValueError("max_h3_native_shot_seconds must be between 2 and 15 seconds.")
+        pass_target = _positive(
+            h3_generation_pass_target_seconds,
+            "h3_generation_pass_target_seconds",
+        )
+        if not 7.5 <= pass_target <= 15.0:
+            raise ValueError(
+                "h3_generation_pass_target_seconds must be between 7.5 and 15 seconds."
+            )
+        duration = float(contract["production_duration_seconds"])
+        native_count = int(contract["h3_planning"]["native_shot_count"])
+        if native_count * maximum_native < duration - 1.0 / H3_FPS:
+            raise ValueError(
+                f"{native_count} native shots capped at {maximum_native:g}s cannot cover the "
+                f"{duration:g}s advertisement. Increase native_shot_count or the native-shot cap."
+            )
+        planning = dict(contract["h3_planning"])
+        lane_ceiling = float(planning["maximum_lane_seconds"])
+        if pass_target > lane_ceiling + 1.0e-6:
+            raise ValueError(
+                "h3_generation_pass_target_seconds cannot exceed the Project Master H3 pass ceiling."
+            )
+        minimum_lanes = int(math.ceil(duration / lane_ceiling))
+        preferred_lanes = max(
+            minimum_lanes,
+            min(MAX_H3_SHOTS, int(math.ceil(duration / pass_target - 1.0e-9))),
+        )
+        planning.update(
+            {
+                "planning_revision": 2,
+                "maximum_native_shot_seconds": round(maximum_native, 6),
+                "preferred_generation_pass_seconds": round(pass_target, 6),
+                "preferred_generation_lane_count": preferred_lanes,
+                "minimum_lane_seconds": 5.0,
+                "minimum_generation_lane_count": minimum_lanes,
+                "maximum_generation_lane_count": MAX_H3_SHOTS,
+                "lane_count_authority": "advertisement_multishot_planner_v2_native_boundaries",
+                "mid_shot_generation_boundary_allowed": False,
+                # Retained for schema/v1 consumer compatibility. The v2 planner
+                # selects the effective count after it sees Director timestamps.
+                "generation_lane_count": preferred_lanes,
+            }
+        )
+        contract["h3_planning"] = planning
+        contract.pop("campaign_id", None)
+        contract.pop("contract_sha256", None)
+        campaign_id = _sha_text(_json(contract))
+        contract["campaign_id"] = campaign_id
+        contract["contract_sha256"] = _sha_text(_json(contract))
+        status = (
+            f"Advertisement v2 locked {native_count} native shots to <= {maximum_native:g}s while keeping "
+            f"the H3 pass ceiling at {lane_ceiling:g}s; it prefers {preferred_lanes} native-cut-aligned "
+            f"generation lanes around the {pass_target:g}s target."
+        )
+        return (
+            _json(contract),
+            campaign_id,
+            status,
+            True,
+            preferred_lanes,
+            base[5],
+        )
+
+
 def _state(value: Any, label: str) -> dict[str, str]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{label} must be a JSON object.")
@@ -603,6 +740,88 @@ class AdvertisementPlanningDefaults:
             _json(states),
             brief,
             f"Prepared {shot_count} product-aware shots and {lane_count} typed lane states with no hand-authored JSON required.",
+            True,
+        )
+
+
+class AdvertisementPlanningDefaultsV2:
+    """Emit product and seam policy without placeholder hand-authored lane state."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "advertisement_contract_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "BOOLEAN")
+    RETURN_NAMES = (
+        "shot_metadata_json",
+        "continuity_policy_json",
+        "planning_brief",
+        "status",
+        "ready",
+    )
+    FUNCTION = "build"
+    CATEGORY = CATEGORY
+    DESCRIPTION = (
+        "Creates automatic product-presence metadata plus a hash-bound v2 seam policy. Actual lane states "
+        "are derived only after the planner sees DiffusionGemma's native shot timestamps."
+    )
+
+    def build(self, advertisement_contract_json: str):
+        contract = _contract(advertisement_contract_json)
+        planning = contract.get("h3_planning", {})
+        if int(planning.get("planning_revision", 0)) != 2:
+            raise ValueError("Advertisement Planning Defaults V2 requires a v2 master contract.")
+        shot_count = int(planning.get("native_shot_count", 0))
+        if shot_count < 1:
+            raise ValueError("Advertisement v2 contract has no native shots.")
+        product = _required_text(contract.get("product_name"), "product_name")
+        action = (
+            f"The performer handles and presents the same {product} naturally while its package geometry, "
+            "orientation, material, color treatment, and label placement remain recognizable."
+        )
+        hero_indices = {max(1, (shot_count + 1) // 2), shot_count}
+        shots = [
+            {
+                "shot_index": index,
+                "product_presence": "hero" if index in hero_indices else "supporting",
+                "product_action": action,
+                "mandatory_copy_visible": False,
+            }
+            for index in range(1, shot_count + 1)
+        ]
+        policy: dict[str, Any] = {
+            "schema": "diffusiongemma.advertisement_continuity_policy",
+            "version": VERSION,
+            "planning_revision": 2,
+            "campaign_id": contract["campaign_id"],
+            "advertisement_contract_sha256": contract["contract_sha256"],
+            "boundary_selection": "preferred_generation_lane_count_then_native_shot_starts",
+            "mid_shot_generation_boundary_allowed": False,
+            "relay_picture_tag": "<Picture 4>",
+            "relay_role": "exact_prior_lane_retained_final_frame_continuity_only",
+            "opening_policy": "match_registered_picture_4_state_before_continuing",
+            "exit_policy": "finish_on_stable_registration_frame_for_next_lane",
+            "copy_policy": "deterministic_finishing_only",
+            "ready": True,
+        }
+        policy["policy_sha256"] = _sha_text(_json(policy))
+        brief = (
+            f"Preserve performer Subject 1 and {product} Subject 2 across all {shot_count} native shots. "
+            "Generation lanes must begin only on Director-authored native shot cuts. Each non-final lane must "
+            "finish on a stable retained registration frame; the next lane must match Picture 4 before continuing."
+        )
+        return (
+            _json(shots),
+            _json(policy),
+            brief,
+            f"Prepared {shot_count} automatic product-aware shots and a native-cut-only relay policy.",
             True,
         )
 
@@ -1349,6 +1568,346 @@ class AdvertisementMultiShotPlanner:
         return _json(plan), status, True, lane_count, *outputs
 
 
+def _continuity_policy_v2(value: Any, contract: Mapping[str, Any]) -> dict[str, Any]:
+    policy = _parse_object(value, "continuity_policy_json")
+    if (
+        policy.get("schema") != "diffusiongemma.advertisement_continuity_policy"
+        or policy.get("version") != VERSION
+        or int(policy.get("planning_revision", 0)) != 2
+        or policy.get("ready") is not True
+    ):
+        raise ValueError("continuity_policy_json is not a ready supported v2 policy.")
+    supplied = _hash(policy.get("policy_sha256"), "continuity policy_sha256")
+    identity = dict(policy)
+    identity.pop("policy_sha256", None)
+    if _sha_text(_json(identity)) != supplied:
+        raise ValueError("continuity_policy_json policy_sha256 does not match its canonical content.")
+    if (
+        policy.get("campaign_id") != contract.get("campaign_id")
+        or policy.get("advertisement_contract_sha256") != contract.get("contract_sha256")
+    ):
+        raise ValueError("Continuity policy belongs to a different advertisement contract revision.")
+    return policy
+
+
+def _native_aligned_boundaries_v2(
+    starts: list[float],
+    duration: float,
+    minimum_lane_count: int,
+    preferred_lane_count: int,
+    maximum_lane_count: int,
+    minimum_lane_seconds: float,
+    maximum_lane_seconds: float,
+) -> tuple[list[float], dict[str, Any]]:
+    """Choose a continuity-targeted balanced partition at authored shot starts."""
+
+    candidates = tuple(float(value) for value in starts[1:])
+    preferred = max(
+        minimum_lane_count,
+        min(maximum_lane_count, int(preferred_lane_count)),
+    )
+    lane_count_order = [
+        *range(preferred, maximum_lane_count + 1),
+        *range(preferred - 1, minimum_lane_count - 1, -1),
+    ]
+    for lane_count in lane_count_order:
+        best: tuple[tuple[Any, ...], list[float]] | None = None
+        for internal in itertools.combinations(candidates, lane_count - 1):
+            boundaries = [0.0, *internal, float(duration)]
+            lengths = [
+                boundaries[index + 1] - boundaries[index]
+                for index in range(lane_count)
+            ]
+            if any(
+                value < minimum_lane_seconds - 1.0e-6
+                or value > maximum_lane_seconds + 1.0e-6
+                for value in lengths
+            ):
+                continue
+            target = duration / lane_count
+            score: tuple[Any, ...] = (
+                round(sum((value - target) ** 2 for value in lengths), 9),
+                round(max(lengths) - min(lengths), 9),
+                tuple(round(value, 6) for value in internal),
+            )
+            if best is None or score < best[0]:
+                best = (score, boundaries)
+        if best is not None:
+            selected = best[1]
+            return selected, {
+                "strategy": "preferred_continuity_lane_count_then_shorter_then_fewer",
+                "preferred_lane_count": preferred,
+                "lane_count_search_order": lane_count_order,
+                "lane_count": lane_count,
+                "candidate_boundary_source": "director_native_shot_starts",
+                "selected_boundaries_seconds": [round(value, 6) for value in selected],
+                "mid_shot_boundary_count": 0,
+                "retimed_native_timestamps": False,
+            }
+    rendered = ", ".join(f"{value:g}" for value in starts[1:]) or "none"
+    raise ValueError(
+        "No native-cut-aligned H3 pass plan fits the 5-15 second lane limits within four passes. "
+        f"Director-authored native shot starts were: {rendered}. No timestamp was retimed."
+    )
+
+
+class AdvertisementMultiShotPlannerV2:
+    """Plan two to four H3 passes only at DiffusionGemma-authored native cuts."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "advertisement_contract_json": ("STRING", {"forceInput": True, "multiline": True}),
+                "base_h3_prompt": ("STRING", {"forceInput": True, "multiline": True}),
+                "shot_metadata_json": ("STRING", {"forceInput": True, "multiline": True}),
+                "continuity_policy_json": ("STRING", {"forceInput": True, "multiline": True}),
+                "performance_mode": (
+                    list(ADVERTISEMENT_PERFORMANCE_CARRIER_MODES),
+                    {"default": "Natural / audio-led sync"},
+                ),
+            }
+        }
+
+    RETURN_TYPES = AdvertisementMultiShotPlanner.RETURN_TYPES
+    RETURN_NAMES = AdvertisementMultiShotPlanner.RETURN_NAMES
+    FUNCTION = "plan"
+    CATEGORY = CATEGORY
+    DESCRIPTION = (
+        "Advertisement v2 native-cut planner. It validates the automatic native-shot cap, starts with the "
+        "preferred continuity lane count, tries additional shorter passes before fewer longer passes, never "
+        "duplicates a shot across passes, and places Picture 4 relay "
+        "instructions at the actual lane exit and next-lane opening."
+    )
+
+    def plan(
+        self,
+        advertisement_contract_json: str,
+        base_h3_prompt: str,
+        shot_metadata_json: str,
+        continuity_policy_json: str,
+        performance_mode: str,
+    ):
+        contract = _contract(advertisement_contract_json)
+        planning = contract.get("h3_planning", {})
+        if int(planning.get("planning_revision", 0)) != 2:
+            raise ValueError("Advertisement Multi-Shot Planner V2 requires a v2 master contract.")
+        policy = _continuity_policy_v2(continuity_policy_json, contract)
+        if (
+            str(contract.get("audio_lock", {}).get("soundtrack_content_mode", "")) == "instrumental"
+            and performance_mode == "Lyrics + lip sync"
+        ):
+            raise ValueError("An instrumental advertisement soundtrack cannot use Lyrics + lip sync performance mode.")
+        duration = float(contract["production_duration_seconds"])
+        native_count = int(planning["native_shot_count"])
+        maximum_native = float(planning["maximum_native_shot_seconds"])
+        mode, fields, sections = _section_map(base_h3_prompt)
+        if mode != "ref2va":
+            raise ValueError("Advertisement planning requires the native six-section Ref2VA prompt.")
+        _canonicalize_advertisement_subject_picture_citations(sections)
+        _validate_advertisement_subjects(sections)
+        detail = sections["detailed_description"]
+        prefix, blocks = _shot_blocks(detail)
+        if len(blocks) != native_count:
+            raise ValueError(
+                f"Advertisement v2 contract requires {native_count} native shots, but the validated prompt contains {len(blocks)}."
+            )
+        _validate_source_timestamps(blocks, duration)
+        starts = _source_starts(blocks, duration)
+        ends = [*starts[1:], duration]
+        tolerance = 1.0 / H3_FPS + 1.0e-6
+        for index, (start, end) in enumerate(zip(starts, ends), start=1):
+            shot_duration = end - start
+            if shot_duration > maximum_native + tolerance:
+                raise ValueError(
+                    f"Native [Shot {index}] lasts {shot_duration:g}s, exceeding the visible "
+                    f"max_h3_native_shot_seconds={maximum_native:g}. DiffusionGemma timestamps were preserved; "
+                    "queue once with Director refresh if this was a cached pre-v2 prompt."
+                )
+        boundaries, boundary_report = _native_aligned_boundaries_v2(
+            starts,
+            duration,
+            int(planning["minimum_generation_lane_count"]),
+            int(planning["preferred_generation_lane_count"]),
+            int(planning["maximum_generation_lane_count"]),
+            float(planning["minimum_lane_seconds"]),
+            float(planning["maximum_lane_seconds"]),
+        )
+        lane_count = len(boundaries) - 1
+        metadata = _shot_metadata(
+            _parse_array(shot_metadata_json, "shot_metadata_json"), native_count
+        )
+        start_lookup = {round(value, 6): index for index, value in enumerate(starts)}
+        lanes: list[dict[str, Any]] = []
+        outputs: list[Any] = []
+        previous_exit: dict[str, str] | None = None
+        for lane_index in range(lane_count):
+            lane_start = boundaries[lane_index]
+            lane_end = boundaries[lane_index + 1]
+            source_start_index = start_lookup.get(round(lane_start, 6))
+            source_end_index = (
+                native_count
+                if abs(lane_end - duration) <= 1.0e-6
+                else start_lookup.get(round(lane_end, 6))
+            )
+            if source_start_index is None or source_end_index is None or source_end_index <= source_start_index:
+                raise AssertionError("Advertisement v2 native-boundary selection lost a source-shot boundary.")
+            selected = list(range(source_start_index, source_end_index))
+            local_blocks: list[str] = []
+            per_shot: list[dict[str, Any]] = []
+            for source_index in selected:
+                shot_meta = dict(metadata[source_index])
+                directive = (
+                    f"Product presence contract for source [Shot {source_index + 1}]: "
+                    f"{shot_meta['product_presence']}."
+                )
+                if shot_meta["product_action"]:
+                    directive += f" Product action: {shot_meta['product_action']}."
+                local_blocks.append(f"{blocks[source_index].rstrip()} {directive}".strip())
+                per_shot.append(shot_meta)
+
+            relay_required = lane_index > 0
+            if lane_index == 0:
+                entry_state = {
+                    "composition": "Director-authored project opening composition",
+                    "performer_state": "Director-authored Subject 1 opening pose, gaze, hands, and facing",
+                    "product_state": "Director-authored Subject 2 opening position, orientation, and occlusion",
+                    "environment": "Director-authored opening camera, lens, set, lighting, and color treatment",
+                    "transition_token": "project_start",
+                }
+            else:
+                if previous_exit is None:
+                    raise AssertionError("Advertisement v2 planner lost the prior registered exit state.")
+                entry_state = dict(previous_exit)
+                opening = (
+                    f"Picture 4 continuity opening for generation lane {lane_index + 1}: <Picture 4> is the exact "
+                    "retained final frame from the preceding lane, not identity authority. Match its composition, "
+                    "Subject 1 pose, gaze, hands and facing, Subject 2 position, orientation and occlusion, camera "
+                    "height and lens, environment, lighting and color treatment in the first generated moment. "
+                    "Do not introduce an establishing reset, restage, recast, wardrobe change, package change, or "
+                    "lighting reset; continue only after that registered match."
+                )
+                local_blocks[0] = f"{opening} {local_blocks[0]}"
+
+            exit_state = {
+                "composition": f"exact retained final-frame composition from generation lane {lane_index + 1}",
+                "performer_state": "exact Subject 1 final pose, gaze, hands, facing, identity, and wardrobe",
+                "product_state": "exact Subject 2 final position, orientation, occlusion, geometry, and package treatment",
+                "environment": "exact final camera, lens, environment, lighting, and color treatment",
+                "transition_token": (
+                    f"native_cut_at_{lane_end:.3f}_seconds" if lane_index < lane_count - 1 else "project_end"
+                ),
+            }
+            if lane_index < lane_count - 1:
+                exit_directive = (
+                    f"Retained relay exit for generation lane {lane_index + 1}: finish the final authored shot on a "
+                    "stable registration frame preserving the exact composition, Subject 1 pose/gaze/hands/facing, "
+                    "Subject 2 position/orientation/occlusion, camera/lens, environment, lighting and color treatment. "
+                    "That exact retained frame becomes continuity-only <Picture 4> for the next lane."
+                )
+                local_blocks[-1] = f"{local_blocks[-1].rstrip()} {exit_directive}"
+            previous_exit = exit_state
+
+            prompt = _segment_prompt(
+                mode,
+                fields,
+                sections,
+                prefix,
+                local_blocks,
+                lane_index + 1,
+                lane_count,
+                lane_start,
+                lane_end - lane_start,
+                performance_mode,
+                [],
+                "natural_audio_led",
+                ["<Picture 1>", "<Picture 2>"],
+                "<Picture 4>" if relay_required else "",
+                "<Subject 1>",
+            )
+            if "<Picture 3>" not in prompt or "<Subject 2>" not in prompt:
+                raise ValueError("Advertisement v2 lane prompt lost the governed product/package reference contract.")
+            if relay_required and "<Picture 4>" not in prompt:
+                raise ValueError("Advertisement v2 relay lane lost Picture 4 continuity authority.")
+            master_frame_start = int(round(lane_start * H3_FPS))
+            master_frame_end = int(round(lane_end * H3_FPS))
+            retained_frames = master_frame_end - master_frame_start
+            lane = {
+                "lane_index": lane_index + 1,
+                "start_seconds": round(lane_start, 6),
+                "duration_seconds": round(lane_end - lane_start, 6),
+                "master_frame_start": master_frame_start,
+                "master_frame_end_exclusive": master_frame_end,
+                "retained_master_frames": retained_frames,
+                "generated_h3_frames": _h3_frames(lane_end - lane_start),
+                "source_native_shot_indices": [value + 1 for value in selected],
+                "source_native_shot_count": len(selected),
+                "source_shot_continuation_at_lane_start": False,
+                "product_presence": per_shot,
+                "entry_state": entry_state,
+                "exit_state": exit_state,
+                "boundary_mode": "project_start" if lane_index == 0 else "relay_continuity",
+                "boundary_provenance": "project_start" if lane_index == 0 else "director_native_shot_start",
+                "reference_picture_tags": [
+                    "<Picture 1>",
+                    "<Picture 2>",
+                    "<Picture 3>",
+                    *(["<Picture 4>"] if relay_required else []),
+                ],
+                "relay_required": relay_required,
+                "prompt": prompt,
+                "prompt_sha256": _sha_text(prompt),
+                "ready": True,
+            }
+            lanes.append(lane)
+            outputs.extend(
+                (
+                    prompt,
+                    float(lane_start),
+                    float(lane_end - lane_start),
+                    int(lane["generated_h3_frames"]),
+                    True,
+                )
+            )
+
+        flattened = [value for lane in lanes for value in lane["source_native_shot_indices"]]
+        if flattened != list(range(1, native_count + 1)):
+            raise ValueError("Advertisement v2 lane partition duplicated or dropped a native source shot.")
+        while len(outputs) < MAX_H3_SHOTS * 5:
+            outputs.extend(("", 0.0, 0.0, 0, False))
+        plan: dict[str, Any] = {
+            "schema": ADVERTISEMENT_PLAN_SCHEMA,
+            "version": VERSION,
+            "planning_revision": 2,
+            "campaign_id": contract["campaign_id"],
+            "advertisement_contract_sha256": contract["contract_sha256"],
+            "production_duration_seconds": duration,
+            "fps": H3_FPS,
+            "source_native_shot_count": native_count,
+            "maximum_native_shot_seconds": maximum_native,
+            "effective_generation_lane_count": lane_count,
+            "boundary_selection": boundary_report,
+            "continuity_policy_sha256": policy["policy_sha256"],
+            "reference_policy": {
+                "performer_subject": "<Subject 1>",
+                "product_subject": "<Subject 2>",
+                "performer_pictures": ["<Picture 1>", "<Picture 2>"],
+                "product_picture": "<Picture 3>",
+                "relay_picture": "<Picture 4>",
+                "independent_fully_preserved_subjects": True,
+            },
+            "lanes": lanes,
+            "ready": True,
+        }
+        plan["plan_sha256"] = _sha_text(_json(plan))
+        status = (
+            f"Advertisement v2 preserves {native_count} native shots exactly once across {lane_count} "
+            "native-cut-aligned H3 lanes selected from the continuity target; no source timestamp was retimed "
+            "and no shot crosses a generation seam."
+        )
+        return _json(plan), status, True, lane_count, *outputs
+
+
 def _default_relay_root() -> Path:
     try:
         import folder_paths
@@ -1563,8 +2122,11 @@ class AdvertisementRelayGate:
 NODE_CLASS_MAPPINGS = {
     "DiffusionGemmaAdvertisementDirectorPacketRepair": AdvertisementDirectorPacketRepair,
     "DiffusionGemmaAdvertisementMasterContract": AdvertisementMasterContract,
+    "DiffusionGemmaAdvertisementMasterContractV2": AdvertisementMasterContractV2,
     "DiffusionGemmaAdvertisementPlanningDefaults": AdvertisementPlanningDefaults,
+    "DiffusionGemmaAdvertisementPlanningDefaultsV2": AdvertisementPlanningDefaultsV2,
     "DiffusionGemmaAdvertisementMultiShotPlanner": AdvertisementMultiShotPlanner,
+    "DiffusionGemmaAdvertisementMultiShotPlannerV2": AdvertisementMultiShotPlannerV2,
     "DiffusionGemmaAdvertisementRelayArtifact": AdvertisementRelayArtifact,
     "DiffusionGemmaAdvertisementRelayGate": AdvertisementRelayGate,
 }
@@ -1572,8 +2134,11 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "DiffusionGemmaAdvertisementDirectorPacketRepair": "DiffusionGemma Advertisement Director Packet Repair",
     "DiffusionGemmaAdvertisementMasterContract": "DiffusionGemma Advertisement Master Contract",
+    "DiffusionGemmaAdvertisementMasterContractV2": "DiffusionGemma Advertisement Master Contract V2",
     "DiffusionGemmaAdvertisementPlanningDefaults": "DiffusionGemma Advertisement Planning Defaults",
+    "DiffusionGemmaAdvertisementPlanningDefaultsV2": "DiffusionGemma Advertisement Planning Defaults V2",
     "DiffusionGemmaAdvertisementMultiShotPlanner": "DiffusionGemma Advertisement Multi-Shot Planner",
+    "DiffusionGemmaAdvertisementMultiShotPlannerV2": "DiffusionGemma Advertisement Multi-Shot Planner V2",
     "DiffusionGemmaAdvertisementRelayArtifact": "DiffusionGemma Advertisement Relay Artifact",
     "DiffusionGemmaAdvertisementRelayGate": "DiffusionGemma Advertisement Relay Gate",
 }
@@ -1582,8 +2147,11 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 __all__ = [
     "AdvertisementDirectorPacketRepair",
     "AdvertisementMasterContract",
+    "AdvertisementMasterContractV2",
     "AdvertisementPlanningDefaults",
+    "AdvertisementPlanningDefaultsV2",
     "AdvertisementMultiShotPlanner",
+    "AdvertisementMultiShotPlannerV2",
     "AdvertisementRelayArtifact",
     "AdvertisementRelayGate",
     "NODE_CLASS_MAPPINGS",

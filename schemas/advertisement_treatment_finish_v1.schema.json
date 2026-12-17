@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "diffusiongemma.advertisement_treatment_finish@1",
+  "title": "DiffusionGemma Deterministic Advertisement Treatment Finish Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "version",
+    "source_raw_prompt_sha256",
+    "source_contract_sha256",
+    "treatment_contract_sha256",
+    "copy_authority",
+    "fps",
+    "production_duration_seconds",
+    "total_frames",
+    "pixel_dimensions",
+    "palette",
+    "input_master_pixel_sha256",
+    "output_master_pixel_sha256",
+    "safe_area",
+    "reserved_regions",
+    "cues",
+    "graphic_plate",
+    "final_freeze",
+    "modified_frame_count",
+    "modified_frame_hashes",
+    "unsupported_effects",
+    "duration_preserved",
+    "dimensions_preserved",
+    "hero_tail_replaced",
+    "ready",
+    "report_sha256"
+  ],
+  "properties": {
+    "schema": {"const": "diffusiongemma.advertisement_treatment_finish"},
+    "version": {"const": 1},
+    "source_raw_prompt_sha256": {"$ref": "#/$defs/sha256"},
+    "source_contract_sha256": {"$ref": "#/$defs/sha256"},
+    "treatment_contract_sha256": {"$ref": "#/$defs/sha256"},
+    "copy_authority": {"const": "source_exact_no_rewrite"},
+    "fps": {"const": 24},
+    "production_duration_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 60},
+    "total_frames": {"type": "integer", "minimum": 1, "maximum": 1440},
+    "pixel_dimensions": {"$ref": "#/$defs/pixelBoxSize"},
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["background", "brand", "accent"],
+      "properties": {
+        "background": {"$ref": "#/$defs/color"},
+        "brand": {"$ref": "#/$defs/color"},
+        "accent": {"$ref": "#/$defs/color"}
+      }
+    },
+    "input_master_pixel_sha256": {"$ref": "#/$defs/sha256"},
+    "output_master_pixel_sha256": {"$ref": "#/$defs/sha256"},
+    "safe_area": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["normalized_box", "pixel_box"],
+      "properties": {
+        "normalized_box": {"$ref": "#/$defs/normalizedBox"},
+        "pixel_box": {"$ref": "#/$defs/pixelBox"}
+      }
+    },
+    "reserved_regions": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {"$ref": "#/$defs/reservedRegion"}
+    },
+    "cues": {
+      "type": "array",
+      "maxItems": 2048,
+      "items": {"$ref": "#/$defs/cue"}
+    },
+    "graphic_plate": {
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/graphicPlate"}
+      ]
+    },
+    "final_freeze": {"$ref": "#/$defs/finalFreeze"},
+    "modified_frame_count": {"type": "integer", "minimum": 0, "maximum": 1440},
+    "modified_frame_hashes": {
+      "type": "array",
+      "maxItems": 1440,
+      "items": {"$ref": "#/$defs/frameHash"}
+    },
+    "unsupported_effects": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 128,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 512}
+    },
+    "duration_preserved": {"const": true},
+    "dimensions_preserved": {"const": true},
+    "hero_tail_replaced": {"const": false},
+    "ready": {"const": true},
+    "report_sha256": {"$ref": "#/$defs/sha256"}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "color": {"type": "string", "pattern": "^#[0-9A-F]{6}$"},
+    "pixelBoxSize": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "integer", "minimum": 1},
+        {"type": "integer", "minimum": 1}
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "pixelBox": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "integer", "minimum": 0},
+        {"type": "integer", "minimum": 0},
+        {"type": "integer", "minimum": 1},
+        {"type": "integer", "minimum": 1}
+      ],
+      "items": false,
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "normalizedBox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["left", "top", "right", "bottom"],
+      "properties": {
+        "left": {"type": "number", "minimum": 0, "maximum": 1},
+        "top": {"type": "number", "minimum": 0, "maximum": 1},
+        "right": {"type": "number", "minimum": 0, "maximum": 1},
+        "bottom": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "frameHash": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frame_index", "pixel_sha256"],
+      "properties": {
+        "frame_index": {"type": "integer", "minimum": 0, "maximum": 1439},
+        "pixel_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "reservedRegion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "purpose", "normalized_box", "pixel_box"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 160},
+        "purpose": {"type": "string", "minLength": 1, "maxLength": 240},
+        "normalized_box": {"$ref": "#/$defs/normalizedBox"},
+        "pixel_box": {"$ref": "#/$defs/pixelBox"}
+      }
+    },
+    "cue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cue_id",
+        "source_copy_cue_id",
+        "source_copy_index",
+        "text",
+        "exact_text_sha256",
+        "cue_sha256",
+        "language",
+        "requested_animation",
+        "effective_animation",
+        "placement",
+        "style",
+        "z_index",
+        "start_frame",
+        "end_frame_exclusive",
+        "font_path",
+        "font_sha256",
+        "font_size_px",
+        "maximum_pixel_box",
+        "rendered_frame_hashes"
+      ],
+      "properties": {
+        "cue_id": {"type": "string", "minLength": 1, "maxLength": 160},
+        "source_copy_cue_id": {"type": "string", "pattern": "^copy_[0-9]{2,4}$"},
+        "source_copy_index": {"type": "integer", "minimum": 1, "maximum": 2048},
+        "text": {"type": "string", "minLength": 1, "maxLength": 1000},
+        "exact_text_sha256": {"$ref": "#/$defs/sha256"},
+        "cue_sha256": {"$ref": "#/$defs/sha256"},
+        "language": {"type": "string", "minLength": 1, "maxLength": 32},
+        "requested_animation": {"enum": ["slam", "fade", "hold", "wipe", "type", "scale", "none"]},
+        "effective_animation": {"enum": ["slam", "fade", "hold", "scale"]},
+        "placement": {"enum": ["top", "center", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]},
+        "style": {"type": "string", "minLength": 1, "maxLength": 600},
+        "z_index": {"type": "integer", "minimum": 0, "maximum": 2047},
+        "start_frame": {"type": "integer", "minimum": 0, "maximum": 1439},
+        "end_frame_exclusive": {"type": "integer", "minimum": 1, "maximum": 1440},
+        "font_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "font_sha256": {"$ref": "#/$defs/sha256"},
+        "font_size_px": {"type": "integer", "minimum": 4, "maximum": 4096},
+        "maximum_pixel_box": {"$ref": "#/$defs/pixelBox"},
+        "rendered_frame_hashes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1440,
+          "items": {"$ref": "#/$defs/frameHash"}
+        }
+      }
+    },
+    "graphicPlate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start_frame",
+        "end_frame_exclusive",
+        "animation",
+        "opacity",
+        "pixel_sha256",
+        "alpha_sha256",
+        "alpha_pixel_box"
+      ],
+      "properties": {
+        "start_frame": {"type": "integer", "minimum": 0, "maximum": 1439},
+        "end_frame_exclusive": {"type": "integer", "minimum": 1, "maximum": 1440},
+        "animation": {"enum": ["hold", "fade"]},
+        "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "pixel_sha256": {"$ref": "#/$defs/sha256"},
+        "alpha_sha256": {"$ref": "#/$defs/sha256"},
+        "alpha_pixel_box": {"$ref": "#/$defs/pixelBox"}
+      }
+    },
+    "finalFreeze": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frame_count",
+        "start_frame",
+        "end_frame_exclusive",
+        "source_frame_index",
+        "source_policy",
+        "source_hold_evidence_sha256",
+        "application_order",
+        "frame_hashes"
+      ],
+      "properties": {
+        "frame_count": {"type": "integer", "minimum": 0, "maximum": 240},
+        "start_frame": {"type": "integer", "minimum": 0, "maximum": 1440},
+        "end_frame_exclusive": {"type": "integer", "minimum": 1, "maximum": 1440},
+        "source_frame_index": {"type": "integer", "minimum": 0, "maximum": 1439},
+        "source_policy": {"const": "generated_final_hero_frame"},
+        "source_hold_evidence_sha256": {
+          "oneOf": [
+            {"$ref": "#/$defs/sha256"},
+            {"type": "null"}
+          ]
+        },
+        "application_order": {"const": "after_all_overlays"},
+        "frame_hashes": {
+          "type": "array",
+          "maxItems": 240,
+          "items": {"$ref": "#/$defs/frameHash"}
+        }
+      }
+    }
+  }
+}

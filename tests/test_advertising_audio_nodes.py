@@ -87,6 +87,14 @@ class AdvertisementAudioSelectorTests(unittest.TestCase):
             report["candidates"][0]["advisories"],
         )
 
+    def test_generated_vocal_with_positive_vocal_evidence_is_supported(self):
+        candidate = fake_audio()
+        with patch.object(audio.legacy_audio, "analyze_decoded_audio", return_value=fake_analysis(candidate, vocal_proxy=True)), patch.object(
+            audio.legacy_audio, "_candidate_failures", return_value=[]
+        ), patch.object(audio.legacy_audio, "_candidate_advisories", return_value=[]):
+            result = self.select(soundtrack_contract("Vocal"), candidate)
+        self.assertTrue(result[-1])
+
     def test_requested_tempo_mismatch_is_reported_even_when_octave_relation_is_direct(self):
         candidate = fake_audio()
         analysis = fake_analysis(candidate, vocal_proxy=False)

@@ -52,6 +52,8 @@ ADVERTISEMENT_END_CARD_SCHEMA = "diffusiongemma.advertisement_end_card"
 ADVERTISEMENT_DELIVERY_SCHEMA = "diffusiongemma.advertisement_delivery_manifest"
 ADVERTISEMENT_ADAPTATION_SCHEMA = "diffusiongemma.advertisement_adaptation_status"
 ADVERTISEMENT_MEDIA_QA_SCHEMA = "diffusiongemma.advertisement_media_qa"
+ADVERTISEMENT_ART_DIRECTION_SCHEMA_V2 = "diffusiongemma.advertisement_art_direction_contract"
+ADVERTISEMENT_ART_DIRECTION_VERSION = 2
 ASPECT_RE = re.compile(r"^(?:21:9|16:9|9:16|4:3|3:4|3:2|2:3|1:1)$")
 QA_STATES = ("pass", "fail", "not_measured")
 MAX_END_CARD_TENSOR_BYTES = 2 * 1024 * 1024 * 1024
@@ -654,6 +656,140 @@ class EndCardRenderer:
         return images, _json(report), f"Rendered exact {frame_count}-frame deterministic advertisement end card.", True
 
 
+class EndCardRendererV2(EndCardRenderer):
+    """Render the end card from the governed automatic art-direction contract."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "advertisement_contract_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "art_direction_contract_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "width": (
+                    "INT",
+                    {"default": 720, "min": 64, "max": 4096, "step": 8},
+                ),
+                "height": (
+                    "INT",
+                    {"default": 1280, "min": 64, "max": 4096, "step": 8},
+                ),
+            }
+        }
+
+    DESCRIPTION = (
+        "Advertisement v2 end-card renderer. It has no color widgets: background, brand, and accent colors "
+        "come only from the hash-bound automatic art-direction contract, and the render report records that lineage."
+    )
+
+    @staticmethod
+    def _art_direction(
+        value: str,
+        advertisement: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        art = _parse_object(value, "art_direction_contract_json")
+        if (
+            art.get("schema") != ADVERTISEMENT_ART_DIRECTION_SCHEMA_V2
+            or art.get("version") != ADVERTISEMENT_ART_DIRECTION_VERSION
+            or art.get("ready") is not True
+            or art.get("automatic") is not True
+        ):
+            raise ValueError(
+                "art_direction_contract_json is not a ready automatic Advertisement v2 contract."
+            )
+        supplied = str(art.get("contract_sha256", "")).strip().casefold()
+        if not re.fullmatch(r"[0-9a-f]{64}", supplied):
+            raise ValueError("Art-direction contract_sha256 is invalid.")
+        identity = dict(art)
+        identity.pop("contract_sha256", None)
+        if _manifest_sha(identity) != supplied:
+            raise ValueError(
+                "Art-direction contract_sha256 does not match its canonical content."
+            )
+        if (
+            str(art.get("campaign_id", ""))
+            != str(advertisement.get("campaign_id", ""))
+            or str(art.get("advertisement_contract_sha256", ""))
+            != str(advertisement.get("contract_sha256", ""))
+        ):
+            raise ValueError(
+                "Art-direction contract belongs to a different Advertisement campaign revision."
+            )
+        palette = art.get("palette")
+        if not isinstance(palette, Mapping) or set(palette) != {
+            "background",
+            "brand",
+            "accent",
+        }:
+            raise ValueError(
+                "Art-direction palette must contain exactly background, brand, and accent."
+            )
+        if any(
+            not re.fullmatch(r"#[0-9A-F]{6}", str(palette[key] or ""))
+            for key in ("background", "brand", "accent")
+        ):
+            raise ValueError(
+                "Art-direction palette colors must use exact uppercase #RRGGBB notation."
+            )
+        contrast = art.get("contrast")
+        if (
+            not isinstance(contrast, Mapping)
+            or float(contrast.get("brand_background_ratio", 0.0)) < 4.5
+            or float(contrast.get("accent_background_ratio", 0.0)) < 4.5
+        ):
+            raise ValueError(
+                "Art-direction contract does not prove the required automatic end-card contrast."
+            )
+        return art
+
+    def render(
+        self,
+        advertisement_contract_json: str,
+        art_direction_contract_json: str,
+        width: int,
+        height: int,
+    ):
+        advertisement = _contract(advertisement_contract_json)
+        art = self._art_direction(art_direction_contract_json, advertisement)
+        palette = art["palette"]
+        images, report_json, _status, ready = super().render(
+            advertisement_contract_json,
+            width,
+            height,
+            str(palette["background"]),
+            str(palette["brand"]),
+            str(palette["accent"]),
+        )
+        report = _parse_object(report_json, "end_card_report_json")
+        report.pop("report_sha256", None)
+        report.update(
+            {
+                "renderer_revision": 2,
+                "art_direction_contract_sha256": art["contract_sha256"],
+                "automatic_palette": True,
+                "palette_source": art["palette_source"],
+                "palette_carrier_status": art["palette_carrier_status"],
+                "palette": dict(palette),
+                "contrast": art["contrast"],
+            }
+        )
+        report["report_sha256"] = _manifest_sha(report)
+        return (
+            images,
+            _json(report),
+            (
+                f"Rendered exact {report['frame_count']}-frame advertisement end card from the automatic "
+                f"{str(art['palette_source']).replace('_', ' ')} palette."
+            ),
+            ready,
+        )
+
+
 class AdvertisementMasterFinisher:
     """Replace the exact contracted master tail with a verified end card."""
 
@@ -1056,6 +1192,7 @@ class MediaQAGate:
 NODE_CLASS_MAPPINGS = {
     "DiffusionGemmaAdvertisementMasterAssembler": AdvertisementMasterAssembler,
     "DiffusionGemmaAdvertisementEndCardRenderer": EndCardRenderer,
+    "DiffusionGemmaAdvertisementEndCardRendererV2": EndCardRendererV2,
     "DiffusionGemmaAdvertisementMasterFinisher": AdvertisementMasterFinisher,
     "DiffusionGemmaAdvertisementAdaptationStatus": AdvertisementAdaptationStatus,
     "DiffusionGemmaAdvertisementCutdownRenderer": AdvertisementCutdownRenderer,
@@ -1065,6 +1202,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "DiffusionGemmaAdvertisementMasterAssembler": "DiffusionGemma Advertisement Master Assembler",
     "DiffusionGemmaAdvertisementEndCardRenderer": "DiffusionGemma Advertisement End Card Renderer",
+    "DiffusionGemmaAdvertisementEndCardRendererV2": "DiffusionGemma Advertisement End Card Renderer v2",
     "DiffusionGemmaAdvertisementMasterFinisher": "DiffusionGemma Advertisement Master Finisher",
     "DiffusionGemmaAdvertisementAdaptationStatus": "DiffusionGemma Advertisement Adaptation Status",
     "DiffusionGemmaAdvertisementCutdownRenderer": "DiffusionGemma Advertisement Cutdown Renderer",
@@ -1075,6 +1213,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 __all__ = [
     "AdvertisementMasterAssembler",
     "EndCardRenderer",
+    "EndCardRendererV2",
     "AdvertisementMasterFinisher",
     "AdvertisementAdaptationStatus",
     "AdvertisementCutdownRenderer",

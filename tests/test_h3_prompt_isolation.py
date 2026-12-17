@@ -199,6 +199,115 @@ class H3PromptIsolationTests(unittest.TestCase):
             status={"ready": True, "supports_pixels": True},
         )
 
+    def test_visual_only_model_and_repair_instructions_do_not_request_event_sounds(self) -> None:
+        for mode in ("t2va", "ref2va"):
+            with self.subTest(mode=mode):
+                prompt = self.nodes._build_minimax_h3_refinement_prompt(
+                    "A window breaks and flames remain inside it.", "malformed scene JSON", 5.0,
+                    "visual_only", ["json_parse_invalid"], mode,
+                    minimax_h3_shot_count="1", minimax_h3_dialogue_mode="off",
+                )
+                self.assertIn("Set overall_soundscape and non_diegetic_music to N/A", prompt)
+                self.assertNotIn("Put event sounds beside their visible causes", prompt)
+                self.assertNotIn("synchronized sound, and a resolved final state", prompt)
+        for audio_mode in ("visual_only", "auto_scene_audio"):
+            prompt = self.nodes._build_model_prompt(
+                "A window breaks and flames remain inside it.", self.nodes.DEFAULT_MASTER_PROMPT,
+                "minimax_h3", {"source": "none"}, audio_mode=audio_mode, minimax_h3_mode="t2va",
+            )
+            self.assertEqual("- Place each event-specific sound beside" in prompt, audio_mode != "visual_only")
+            self.assertEqual("Write 1-4 sentences of ambience" in prompt, audio_mode != "visual_only")
+            self.assertNotIn("...; overall_soundscape: ...;", prompt)
+        with_sound = self.nodes._build_minimax_h3_refinement_prompt(
+            "A window breaks.", "candidate", 5.0, "auto_scene_audio", ["json_parse_invalid"], "t2va",
+        )
+        self.assertIn("Put event sounds beside their visible causes", with_sound)
+
+    def test_malformed_visual_only_output_retries_with_audio_policy_and_keeps_strict_gate(self) -> None:
+        context = self.nodes.GemmaContext(
+            user_prompt="The camera zooms toward the right window as it breaks outward. Flames and black smoke remain inside that window.",
+            source="none", media_metadata={"source": "none", "duration_seconds": 5.0},
+        )
+        target = self.nodes.TargetProfileConfig(
+            target_profile="minimax_h3", minimax_h3_mode="t2va", target_duration_seconds=5.0,
+            minimax_h3_shot_count="1", minimax_h3_dialogue_mode="off", audio_mode="visual_only",
+        )
+        picture = (
+            "integrated_multimodal_description: [Shot 1] A high-angle wide view shows a red brick facade. "
+            "The camera slowly zooms toward the rightmost window as its glass breaks outward. "
+            "Orange flames expand inside that window and black smoke rises along its frame. "
+            "The final frame holds on the right window filled with flames and smoke, with the other windows intact.\n\n"
+            "overall_soundscape: N/A\n\nnon_diegetic_music: N/A"
+        )
+        malformed = '{"minimax_h3_prompt": "' + picture + '"}'
+        calls = []
+        def backend(_config, prompt, *_args, **_kwargs):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return malformed
+            self.assertIn("json_parse_invalid", prompt)
+            self.assertIn("Set overall_soundscape and non_diegetic_music to N/A", prompt)
+            self.assertNotIn("Put event sounds beside their visible causes", prompt)
+            return json.dumps({"minimax_h3_prompt": picture})
+        with patch.object(self.nodes, "_run_backend_for_packet", side_effect=backend):
+            result = self.nodes._run_generation_packet_legacy(
+                self.runtime(), context, target, runtime_required=True, manage_unload=False,
+            )
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(result[6]["ready_for_generation"])
+        self.assertTrue(result[6]["json_parse_valid"])
+        self.assertFalse(result[6]["used_template_fallback"])
+        self.assertEqual(result[0]["minimax_h3_prompt"], picture)
+        passed = self.nodes.DiffusionGemmaGenerationGate().gate(
+            picture, True, json.dumps(result[6]), validation_policy="strict",
+        )
+        self.assertEqual(passed[0], picture)
+        noisy = picture.replace("overall_soundscape: N/A", "overall_soundscape: Glass shatters and fire crackles.")
+        with patch.object(self.nodes, "_run_backend_for_packet", return_value=json.dumps({"minimax_h3_prompt": noisy})):
+            blocked = self.nodes._run_generation_packet_legacy(
+                self.runtime(), context, target, runtime_required=True, manage_unload=False,
+            )
+        self.assertFalse(blocked[6]["ready_for_generation"])
+        with self.assertRaisesRegex(ValueError, "blocked generation"):
+            self.nodes.DiffusionGemmaGenerationGate().gate(
+                blocked[0]["minimax_h3_prompt"], False, json.dumps(blocked[6]), validation_policy="strict",
+            )
+
+    def test_recorded_visual_only_retry_normalizes_only_absence_punctuation(self) -> None:
+        raw = (ROOT / "tests/fixtures/t2va_visual_only_absence_punctuation_response.txt").read_text(encoding="utf-8")
+        authored = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])["minimax_h3_prompt"].replace("\\n", "\n")
+        self.assertIn("overall_soundscape: N/A;", authored)
+        context = self.nodes.GemmaContext(
+            user_prompt="As the camera zooms into the building facade an explosion blows out only the window on the right, and a fireball follows closely after, the flames linger as the room is now engulfed in flames and black smoke.",
+            source="none", media_metadata={"source": "none", "duration_seconds": 5.0},
+        )
+        target = self.nodes.TargetProfileConfig(
+            target_profile="minimax_h3", minimax_h3_mode="t2va", target_duration_seconds=5.0,
+            minimax_h3_shot_count="1", minimax_h3_dialogue_mode="off", audio_mode="visual_only",
+        )
+        malformed = '{"minimax_h3_prompt": "' + authored + '"}'
+        with patch.object(self.nodes, "_run_backend_for_packet", side_effect=[malformed, raw]) as backend:
+            result = self.nodes._run_generation_packet_legacy(
+                self.runtime(), context, target, runtime_required=True, manage_unload=False,
+            )
+        self.assertEqual(backend.call_count, 2)
+        self.assertTrue(result[6]["ready_for_generation"])
+        self.assertTrue(result[6]["json_parse_valid"])
+        self.assertFalse(result[6]["used_template_fallback"])
+        self.assertEqual(result[0]["minimax_h3_prompt"].split("\n\noverall_soundscape:")[0], authored.split("\noverall_soundscape:")[0])
+        self.assertTrue(result[0]["minimax_h3_prompt"].endswith("overall_soundscape: N/A\n\nnon_diegetic_music: N/A"))
+        self.assertEqual(self.nodes.DiffusionGemmaGenerationGate().gate(
+            result[0]["minimax_h3_prompt"], True, json.dumps(result[6]), validation_policy="strict",
+        )[0], result[0]["minimax_h3_prompt"])
+        for body in ("Glass shatters; fire crackles.", "N/A; except glass shattering", "N/A with distant fire", ";"):
+            noisy = authored.replace("overall_soundscape: N/A;", "overall_soundscape: " + body)
+            normalized = self.nodes._normalize_minimax_h3_prompt(noisy)
+            self.assertIn("overall_soundscape: " + body, normalized)
+            reasons = self.nodes._minimax_h3_prompt_validation_reasons(
+                normalized, 5.0, context.user_prompt, "visual_only", 8000, "t2va", "", "1", "off",
+            )
+            self.assertIn("minimax_h3_visual_only_audio_fields_invalid", reasons)
+
     def image_context(self):
         return self.nodes.GemmaContext(
             user_prompt="Describe the reference faithfully.",

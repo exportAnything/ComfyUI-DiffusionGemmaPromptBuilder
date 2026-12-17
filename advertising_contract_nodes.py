@@ -28,6 +28,10 @@ CATEGORY = "prompt/diffusiongemma/advertising"
 CAMPAIGN_SCHEMA = "diffusiongemma.advertisement_campaign_contract"
 REFERENCE_SCHEMA = "diffusiongemma.advertisement_reference_contract"
 SOUNDTRACK_SCHEMA = "diffusiongemma.advertisement_soundtrack_contract"
+ART_DIRECTION_REQUEST_SCHEMA_V2 = "diffusiongemma.advertisement_art_direction_request"
+ART_DIRECTION_SCHEMA_V2 = "diffusiongemma.advertisement_art_direction_contract"
+ART_DIRECTION_VERSION = 2
+ART_DIRECTION_PALETTE_LINE_PREFIX = "End-card palette uses background"
 VERSION = 1
 ASPECT_RATIOS = ("9:16", "16:9", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9")
 REFERENCE_SLOT_POLICIES = (
@@ -61,6 +65,7 @@ LANGUAGES = (
     "da", "fi", "id", "vi", "th", "tl",
 )
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_UPPER_HEX_COLOR_RE = re.compile(r"^#[0-9A-F]{6}$")
 _REFERENCE_ROW_RE = re.compile(
     r"^\s*<\s*(Picture|Video|Audio)\s+([1-9]\d*)\s*>\s*:\s*(\S.*)$",
     flags=re.IGNORECASE,
@@ -256,6 +261,179 @@ def _validate_schema(payload: Mapping[str, Any], filename: str, label: str) -> N
         for part in error.absolute_path
     )
     raise ValueError(f"{label} failed schema validation at {path}: {error.message}")
+
+
+def _verify_embedded_sha256(
+    payload: Mapping[str, Any], field: str, label: str
+) -> str:
+    supplied = str(payload.get(field, "")).strip().casefold()
+    if not _SHA256_RE.fullmatch(supplied):
+        raise ValueError(f"{label} {field} must be an exact SHA-256 value.")
+    identity = dict(payload)
+    identity.pop(field, None)
+    if _sha_text(_json(identity)) != supplied:
+        raise ValueError(f"{label} {field} does not match its canonical content.")
+    return supplied
+
+
+def _rgb_from_hex(value: str) -> tuple[int, int, int]:
+    if not _UPPER_HEX_COLOR_RE.fullmatch(str(value or "")):
+        raise ValueError("Palette colors must use exact uppercase #RRGGBB notation.")
+    text = str(value)
+    return tuple(int(text[index : index + 2], 16) for index in (1, 3, 5))
+
+
+def _hex_from_rgb(value: tuple[int, int, int]) -> str:
+    return "#" + "".join(f"{max(0, min(255, int(component))):02X}" for component in value)
+
+
+def _relative_luminance(value: tuple[int, int, int]) -> float:
+    channels = []
+    for component in value:
+        channel = component / 255.0
+        channels.append(
+            channel / 12.92
+            if channel <= 0.04045
+            else ((channel + 0.055) / 1.055) ** 2.4
+        )
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _contrast_ratio(foreground: str, background: str) -> float:
+    first = _relative_luminance(_rgb_from_hex(foreground))
+    second = _relative_luminance(_rgb_from_hex(background))
+    lighter, darker = max(first, second), min(first, second)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _repair_foreground_contrast(
+    foreground: str,
+    background: str,
+    minimum: float,
+) -> tuple[str, float]:
+    ratio = _contrast_ratio(foreground, background)
+    if ratio + 1.0e-9 >= minimum:
+        return foreground, ratio
+    source = _rgb_from_hex(foreground)
+    candidates: list[tuple[int, int, str, float]] = []
+    for destination in ((0, 0, 0), (255, 255, 255)):
+        for step in range(1, 256):
+            fraction = step / 255.0
+            candidate = tuple(
+                int(round(source[index] * (1.0 - fraction) + destination[index] * fraction))
+                for index in range(3)
+            )
+            encoded = _hex_from_rgb(candidate)
+            candidate_ratio = _contrast_ratio(encoded, background)
+            if candidate_ratio + 1.0e-9 >= minimum:
+                squared_distance = sum(
+                    (candidate[index] - source[index]) ** 2 for index in range(3)
+                )
+                candidates.append(
+                    (squared_distance, step, encoded, candidate_ratio)
+                )
+                break
+    if candidates:
+        _distance, _step, encoded, candidate_ratio = min(candidates)
+        return encoded, candidate_ratio
+    fallback = max(
+        ("#000000", "#FFFFFF"),
+        key=lambda value: (_contrast_ratio(value, background), value),
+    )
+    return fallback, _contrast_ratio(fallback, background)
+
+
+def _contrast_repaired_palette(
+    palette: Mapping[str, str],
+) -> tuple[dict[str, str], dict[str, Any]]:
+    if set(palette) != {"background", "brand", "accent"}:
+        raise ValueError("Palette must contain exactly background, brand, and accent.")
+    normalized = {
+        key: str(palette[key] or "")
+        for key in ("background", "brand", "accent")
+    }
+    for value in normalized.values():
+        _rgb_from_hex(value)
+    repairs: list[dict[str, str]] = []
+    for key, threshold in (("brand", 4.5), ("accent", 4.5)):
+        original = normalized[key]
+        repaired, _ratio = _repair_foreground_contrast(
+            original, normalized["background"], threshold
+        )
+        if repaired != original:
+            repairs.append(
+                {
+                    "field": key,
+                    "from": original,
+                    "to": repaired,
+                    "reason": f"minimum_{threshold:g}_to_1_contrast_against_background",
+                }
+            )
+            normalized[key] = repaired
+    evidence = {
+        "brand_background_ratio": round(
+            _contrast_ratio(normalized["brand"], normalized["background"]), 6
+        ),
+        "accent_background_ratio": round(
+            _contrast_ratio(normalized["accent"], normalized["background"]), 6
+        ),
+        "minimum_brand_background_ratio": 4.5,
+        "minimum_accent_background_ratio": 4.5,
+        "repairs": repairs,
+        "policy": "wcag_relative_luminance_minimum_srgb_blend_repair_v2",
+    }
+    return normalized, evidence
+
+
+def _product_pixel_palette(image: torch.Tensor) -> dict[str, str] | None:
+    """Extract one deterministic saturated product color, never layout/copy."""
+
+    pixels = (
+        image[0, ..., :3]
+        .mul(255.0)
+        .round()
+        .to(dtype=torch.int64)
+        .reshape(-1, 3)
+    )
+    if int(pixels.shape[0]) > 200_000:
+        stride = int(math.ceil(int(pixels.shape[0]) / 200_000.0))
+        pixels = pixels[::stride]
+    # Four-bit/channel binning removes single-pixel noise and stays independent
+    # from optional clustering libraries.
+    levels = torch.div(pixels * 15 + 127, 255, rounding_mode="floor")
+    keys = levels[:, 0] * 256 + levels[:, 1] * 16 + levels[:, 2]
+    unique, counts = torch.unique(keys, sorted=True, return_counts=True)
+    candidates: list[tuple[float, int, tuple[int, int, int]]] = []
+    minimum_count = max(16, int(math.ceil(int(pixels.shape[0]) * 0.002)))
+    for key, count in zip(unique.tolist(), counts.tolist()):
+        if int(count) < minimum_count:
+            continue
+        red_level = int(key) // 256
+        green_level = (int(key) // 16) % 16
+        blue_level = int(key) % 16
+        rgb = tuple(
+            int(round(level * 255.0 / 15.0))
+            for level in (red_level, green_level, blue_level)
+        )
+        saturation = max(rgb) - min(rgb)
+        if saturation < 24:
+            continue
+        # Saturation weighting keeps a neutral contact-sheet surround from
+        # outvoting the actual package color.
+        score = float(count) * (1.0 + 6.0 * saturation / 255.0)
+        candidates.append((score, int(count), rgb))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda row: (-row[0], -row[1], row[2]))
+    accent = _hex_from_rgb(candidates[0][2])
+    dark_background = "#10141F"
+    light_background = "#F7F7F7"
+    background = max(
+        (dark_background, light_background),
+        key=lambda color: (_contrast_ratio(accent, color), color),
+    )
+    brand = "#FFFFFF" if background == dark_background else "#10141F"
+    return {"background": background, "brand": brand, "accent": accent}
 
 
 def _canonical_aspect(value: Any) -> str:
@@ -487,6 +665,257 @@ class DiffusionGemmaAdvertisementWorkflowControls:
             15.0,
             "9:16",
             f"Advertisement controls locked: {duration:g}s, {shots} native shots, {mode}.",
+            True,
+        )
+
+
+class DiffusionGemmaAdvertisementWorkflowControlsV2(
+    DiffusionGemmaAdvertisementWorkflowControls
+):
+    """Advertisement v2 controls with one truthful pass-continuity target."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        required = dict(
+            DiffusionGemmaAdvertisementWorkflowControls.INPUT_TYPES()["required"]
+        )
+        required["h3_generation_pass_target_seconds"] = (
+            "FLOAT",
+            {
+                "default": 10.0,
+                "min": 7.5,
+                "max": 15.0,
+                "step": 2.5,
+                "tooltip": (
+                    "Preferred duration of each independent H3 generation pass: 10s normally selects three "
+                    "passes for a 30s ad. This replaces the old ambiguous max_h3_shot_seconds control; the "
+                    "hard H3 safety ceiling remains 15s and the Director's native shots are capped automatically."
+                ),
+            },
+        )
+        return {"required": required}
+
+    RETURN_TYPES = DiffusionGemmaAdvertisementWorkflowControls.RETURN_TYPES + (
+        "FLOAT",
+        "FLOAT",
+    )
+    RETURN_NAMES = DiffusionGemmaAdvertisementWorkflowControls.RETURN_NAMES + (
+        "max_h3_native_shot_seconds",
+        "h3_generation_pass_target_seconds",
+    )
+    DESCRIPTION = (
+        "Advertisement v2 control authority. It exposes one 10-second generation-pass target, automatically "
+        "caps Director native shots at five seconds, and keeps output 14 as the hard 15-second pass ceiling."
+    )
+
+    def resolve(
+        self,
+        master_duration,
+        native_shot_count,
+        performance_mode,
+        h3_generation_pass_target_seconds,
+    ):
+        pass_target = _finite(
+            h3_generation_pass_target_seconds,
+            "h3_generation_pass_target_seconds",
+            minimum=7.5,
+            maximum=15.0,
+        )
+        if abs(pass_target * ADVERTISEMENT_FPS - round(pass_target * ADVERTISEMENT_FPS)) > 1.0e-6:
+            raise ValueError(
+                "h3_generation_pass_target_seconds must align exactly to the 24 fps advertisement clock."
+            )
+        maximum_native = 5.0
+        base = list(
+            super().resolve(master_duration, native_shot_count, performance_mode)
+        )
+        # Output slot 14 is intentionally unchanged: it is an invocation/pass
+        # ceiling, not the Director's native-shot cadence control.
+        if float(base[14]) != 15.0:
+            raise ValueError("Advertisement v2 requires the internal H3 pass ceiling to remain 15 seconds.")
+        base[16] = (
+            f"Advertisement v2 controls locked: {base[0]:g}s, {base[1]} native shots capped at "
+            f"{maximum_native:g}s, {base[2]}; preferred H3 pass target={pass_target:g}s, hard ceiling=15s."
+        )
+        return (*base, maximum_native, pass_target)
+
+
+class DiffusionGemmaAdvertisementArtDirectionRequestV2:
+    """Create a governed Director request without editable styling widgets."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "campaign_contract_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "reference_contract_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "max_h3_native_shot_seconds": (
+                    "FLOAT",
+                    {"forceInput": True},
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "BOOLEAN")
+    RETURN_NAMES = (
+        "governed_director_brief",
+        "art_direction_request_json",
+        "status",
+        "ready",
+    )
+    FUNCTION = "build"
+    CATEGORY = CATEGORY
+    DESCRIPTION = (
+        "Validates the campaign/reference authorities, adds the native-shot cadence contract, and requires "
+        "one exact machine-readable palette line inside the H3 style opening."
+    )
+
+    def build(
+        self,
+        campaign_contract_json: str,
+        reference_contract_json: str,
+        max_h3_native_shot_seconds: float,
+    ):
+        campaign = _strict_json_object(
+            campaign_contract_json, "campaign_contract_json"
+        )
+        references = _strict_json_object(
+            reference_contract_json, "reference_contract_json"
+        )
+        _validate_schema(
+            campaign,
+            "advertisement_campaign.schema.json",
+            "campaign contract",
+        )
+        _validate_schema(
+            references,
+            "advertisement_reference.schema.json",
+            "reference contract",
+        )
+        if (
+            campaign.get("schema") != CAMPAIGN_SCHEMA
+            or campaign.get("version") != VERSION
+            or campaign.get("ready") is not True
+        ):
+            raise ValueError(
+                "campaign_contract_json is not a ready supported Advertisement campaign contract."
+            )
+        if (
+            references.get("schema") != REFERENCE_SCHEMA
+            or references.get("version") != VERSION
+            or references.get("ready") is not True
+        ):
+            raise ValueError(
+                "reference_contract_json is not a ready supported Advertisement reference contract."
+            )
+        exact_copy = campaign.get("copy")
+        if not isinstance(exact_copy, Mapping):
+            raise ValueError("Campaign contract has no exact copy authority.")
+        if _sha_text(_json(exact_copy)) != str(
+            campaign.get("exact_copy_sha256", "")
+        ):
+            raise ValueError("Campaign exact-copy SHA-256 is stale.")
+        manifest = str(references.get("reference_manifest", ""))
+        if not manifest or _sha_text(manifest) != str(
+            references.get("reference_manifest_sha256", "")
+        ):
+            raise ValueError("Reference manifest SHA-256 is stale.")
+        parsed_rows = parse_advertisement_reference_manifest(manifest)
+        if [row["role"] for row in parsed_rows] != [
+            "performer_primary",
+            "performer_supplemental",
+            "product_package",
+        ]:
+            raise ValueError(
+                "Advertisement art direction requires the governed two-performer/one-product reference layout."
+            )
+        maximum_native = _finite(
+            max_h3_native_shot_seconds,
+            "max_h3_native_shot_seconds",
+            minimum=2.0,
+            maximum=15.0,
+        )
+        if abs(maximum_native * ADVERTISEMENT_FPS - round(maximum_native * ADVERTISEMENT_FPS)) > 1.0e-6:
+            raise ValueError(
+                "max_h3_native_shot_seconds must align exactly to the 24 fps advertisement clock."
+            )
+        brand = campaign["brand"]
+        timeline = campaign["timeline"]
+        approved_claims = [
+            row["text"]
+            for row in campaign.get("claims", [])
+            if isinstance(row, Mapping) and row.get("status") == "approved"
+        ]
+        approved_text = (
+            " | ".join(approved_claims)
+            if approved_claims
+            else "none; do not invent product claims"
+        )
+        duration = float(timeline["duration_seconds"])
+        aspect = str(timeline["aspect_ratio"])
+        end_duration = float(timeline["end_card"]["duration_seconds"])
+        governed_brief = (
+            f"ADVERTISEMENT — {campaign['campaign_name']}\n"
+            f"Brand/product: {brand['brand_name']} {brand['product_name']}"
+            f"{(' — ' + brand['variant_name']) if brand.get('variant_name') else ''}.\n"
+            f"Audience: {campaign['audience']}\nObjective: {campaign['objective']}\n"
+            f"Create one coherent {duration:g}-second {aspect} campaign story. Reserve the final "
+            f"{end_duration:g} seconds for deterministic finishing; do not invent readable package copy, "
+            "headlines, prices, legal wording, offers, or claims inside generated video.\n"
+            f"Approved substantiated claims: {approved_text}.\n"
+            f"NATIVE SHOT CADENCE CONTRACT: every Director-authored [Shot N] block must be no longer than "
+            f"{maximum_native:g} seconds. This is a shot-block cap, not the separate H3 generation-pass target "
+            "or hard 15-second ceiling. "
+            "Keep timestamped shot changes inside one continuous campaign world, with a compatible state on both "
+            "sides of every later generation-pass relay boundary.\n"
+            "ART DIRECTION PALETTE CARRIER CONTRACT: choose three colors grounded in the visible Product 3 package "
+            "and the authored campaign art direction. Inside minimax_h3_prompt detailed_description, before "
+            "[Shot 1], write exactly one standalone sentence beginning 'End-card palette uses background'. Label "
+            "the three values in this order: background, brand copy, accent. Each value must be an independently selected uppercase "
+            "six-digit sRGB hex color beginning with #. No sample colors are provided and no palette value from "
+            "these instructions may be copied. After the prefix, write one space, the first color, then the literal text "
+            "'; brand copy ', the second color, then '; accent ', the third color, and one "
+            "final period. Do not use commas, equals signs, JSON, or extra words on that line. These colors are "
+            "finishing data, not visible text or package-copy instructions.\n"
+            f"Finishing-only exact copy: headline={exact_copy['headline']!r}; "
+            f"CTA={exact_copy['call_to_action']!r}."
+        )
+        request: dict[str, Any] = {
+            "schema": ART_DIRECTION_REQUEST_SCHEMA_V2,
+            "version": ART_DIRECTION_VERSION,
+            "campaign_contract_sha256": _sha_text(_json(campaign)),
+            "reference_contract_sha256": _sha_text(_json(references)),
+            "production_duration_seconds": round(duration, 6),
+            "max_h3_native_shot_seconds": round(maximum_native, 6),
+            "director_brief_sha256": _sha_text(governed_brief),
+            "palette_carrier_contract": {
+                "location": "minimax_h3_prompt.detailed_description.style_opening",
+                "line_prefix": ART_DIRECTION_PALETTE_LINE_PREFIX,
+                "labels": ["background", "brand copy", "accent"],
+                "hex_format": "uppercase_hash_rrggbb",
+                "required_occurrences": 1,
+            },
+            "ready": True,
+        }
+        request["request_sha256"] = _sha_text(_json(request))
+        _validate_schema(
+            request,
+            "advertisement_art_direction_request_v2.schema.json",
+            "Advertisement art-direction request",
+        )
+        return (
+            governed_brief,
+            _json(request),
+            (
+                f"Advertisement v2 Director request bound to {maximum_native:g}s native-shot cadence "
+                "and an automatic exact palette carrier."
+            ),
             True,
         )
 
@@ -1057,6 +1486,269 @@ class DiffusionGemmaAdvertisementReferenceAssetPrep:
         )
 
 
+class DiffusionGemmaAdvertisementArtDirectionCompilerV2:
+    """Compile Director intent and product pixels into a hash-bound palette."""
+
+    SAFE_PALETTE = {
+        "background": "#10141F",
+        "brand": "#FFFFFF",
+        "accent": "#76F7C5",
+    }
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "advertisement_contract_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "director_final_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "director_repair_report_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "art_direction_request_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "reference_asset_manifest_json": (
+                    "STRING",
+                    {"forceInput": True, "multiline": True},
+                ),
+                "product_image": ("IMAGE",),
+            }
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
+    RETURN_NAMES = ("art_direction_contract_json", "status", "ready")
+    FUNCTION = "compile"
+    CATEGORY = CATEGORY
+    DESCRIPTION = (
+        "Accepts only the exact Director palette line in the H3 style opening. If it is absent or malformed, "
+        "derives an accent from the hash-matched product pixels, then uses a deterministic safe palette when "
+        "pixels are uninformative. "
+        "Brand/accent contrast is repaired automatically and every authority is hash-bound."
+    )
+
+    @staticmethod
+    def _advertisement_contract(value: str) -> dict[str, Any]:
+        contract = _strict_json_object(value, "advertisement_contract_json")
+        if (
+            contract.get("schema")
+            != "diffusiongemma.advertisement_master_contract"
+            or contract.get("version") != VERSION
+        ):
+            raise ValueError(
+                "advertisement_contract_json has an unsupported schema or version."
+            )
+        contract_sha = str(contract.get("contract_sha256", "")).casefold()
+        if not _SHA256_RE.fullmatch(contract_sha):
+            raise ValueError("Advertisement contract_sha256 is invalid.")
+        identity = dict(contract)
+        identity.pop("contract_sha256", None)
+        if _sha_text(_json(identity)) != contract_sha:
+            raise ValueError(
+                "Advertisement contract_sha256 does not match its canonical content."
+            )
+        campaign_id = str(contract.get("campaign_id", "")).casefold()
+        campaign_identity = dict(identity)
+        campaign_identity.pop("campaign_id", None)
+        if (
+            not _SHA256_RE.fullmatch(campaign_id)
+            or _sha_text(_json(campaign_identity)) != campaign_id
+        ):
+            raise ValueError(
+                "Advertisement campaign_id does not match its canonical identity."
+            )
+        return contract
+
+    @staticmethod
+    def _strict_palette_carrier(
+        packet: Mapping[str, Any],
+    ) -> tuple[dict[str, str] | None, str]:
+        prompt = str(packet.get("minimax_h3_prompt", "") or "")
+        detail_match = re.search(
+            r"(?ims)^\s*detailed_description\s*:\s*(.*?)(?=^\s*overall_soundscape\s*:)",
+            prompt,
+        )
+        if detail_match is None:
+            return None, "missing_detailed_description"
+        detail = detail_match.group(1)
+        shot_match = re.search(r"\[Shot\s+1\]", detail)
+        if shot_match is None:
+            return None, "missing_shot_1"
+        style_opening = detail[: shot_match.start()]
+        carrier_pattern = re.compile(
+            r"(?m)^[ \t]*End-card palette uses background (#[0-9A-F]{6}); "
+            r"brand copy (#[0-9A-F]{6}); accent (#[0-9A-F]{6})\.[ \t]*$"
+        )
+        matches = carrier_pattern.findall(style_opening)
+        prefix_count = detail.count(ART_DIRECTION_PALETTE_LINE_PREFIX)
+        if len(matches) == 1 and prefix_count == 1:
+            background, brand, accent = matches[0]
+            return {
+                "background": background,
+                "brand": brand,
+                "accent": accent,
+            }, "accepted"
+        if prefix_count > 1:
+            return None, "duplicate_palette_carrier"
+        if prefix_count == 1:
+            return None, "invalid_palette_carrier_format_or_location"
+        return None, "missing_palette_carrier"
+
+    def compile(
+        self,
+        advertisement_contract_json: str,
+        director_final_json: str,
+        director_repair_report_json: str,
+        art_direction_request_json: str,
+        reference_asset_manifest_json: str,
+        product_image: Any,
+    ):
+        advertisement = self._advertisement_contract(
+            advertisement_contract_json
+        )
+        request = _strict_json_object(
+            art_direction_request_json, "art_direction_request_json"
+        )
+        _validate_schema(
+            request,
+            "advertisement_art_direction_request_v2.schema.json",
+            "Advertisement art-direction request",
+        )
+        request_sha = _verify_embedded_sha256(
+            request, "request_sha256", "Advertisement art-direction request"
+        )
+        upstream = advertisement.get("upstream_contracts")
+        if not isinstance(upstream, Mapping):
+            raise ValueError("Advertisement contract has no upstream authorities.")
+        if (
+            str(upstream.get("campaign_contract_sha256", ""))
+            != str(request.get("campaign_contract_sha256", ""))
+            or str(upstream.get("reference_contract_sha256", ""))
+            != str(request.get("reference_contract_sha256", ""))
+        ):
+            raise ValueError(
+                "Art-direction request was compiled from different campaign/reference contracts."
+            )
+        planning = advertisement.get("h3_planning")
+        if isinstance(planning, Mapping) and "maximum_native_shot_seconds" in planning:
+            if abs(
+                float(planning["maximum_native_shot_seconds"])
+                - float(request["max_h3_native_shot_seconds"])
+            ) > 1.0e-6:
+                raise ValueError(
+                    "Art-direction request native-shot cap differs from the Advertisement v2 contract."
+                )
+        packet_text = str(director_final_json or "").strip()
+        if not packet_text or len(packet_text) > 100_000:
+            raise ValueError("director_final_json is empty or exceeds the v2 limit.")
+        packet = _strict_json_object(packet_text, "director_final_json")
+        if not str(packet.get("minimax_h3_prompt", "")).strip():
+            raise ValueError("Director final packet has no MiniMax H3 prompt.")
+        repair = _strict_json_object(
+            director_repair_report_json, "director_repair_report_json"
+        )
+        if (
+            repair.get("schema")
+            != "diffusiongemma.advertisement_director_transport_repair"
+            or repair.get("version") != VERSION
+            or repair.get("ready") is not True
+        ):
+            raise ValueError(
+                "director_repair_report_json is not a ready supported Advertisement repair report."
+            )
+        packet_sha = _sha_text(packet_text)
+        if str(repair.get("repaired_packet_sha256", "")) != packet_sha:
+            raise ValueError(
+                "Director repair report does not bind the supplied repaired final packet."
+            )
+        assets = _strict_json_object(
+            reference_asset_manifest_json, "reference_asset_manifest_json"
+        )
+        _validate_schema(
+            assets,
+            "advertisement_reference_assets.schema.json",
+            "advertisement reference assets",
+        )
+        product_rows = [
+            row
+            for row in assets.get("assets", [])
+            if isinstance(row, Mapping) and row.get("role") == "product_sheet"
+        ]
+        if len(product_rows) != 1:
+            raise ValueError(
+                "Reference asset manifest must contain exactly one product_sheet authority."
+            )
+        product_row = product_rows[0]
+        locked_assets = advertisement.get("reference_assets")
+        if (
+            not isinstance(locked_assets, Mapping)
+            or str(product_row.get("sha256", ""))
+            != str(
+                locked_assets.get("picture_3_product_package_sha256", "")
+            )
+        ):
+            raise ValueError(
+                "Reference asset manifest product source differs from the Advertisement contract."
+            )
+        product = _image_tensor(product_image, "product_image")
+        prepared_product_sha = _image_sha256(product, "product_sheet")
+        if prepared_product_sha != str(
+            product_row.get("prepared_role_sha256", "")
+        ):
+            raise ValueError(
+                "product_image pixels do not match the prepared product_sheet authority."
+            )
+
+        palette, carrier_status = self._strict_palette_carrier(packet)
+        if palette is not None:
+            source = "director_prompt_carrier"
+        else:
+            palette = _product_pixel_palette(product)
+            if palette is not None:
+                source = "product_accent_neutral_contrast_palette"
+            else:
+                palette = dict(self.SAFE_PALETTE)
+                source = "safe_fallback"
+        palette, contrast = _contrast_repaired_palette(palette)
+        art_contract: dict[str, Any] = {
+            "schema": ART_DIRECTION_SCHEMA_V2,
+            "version": ART_DIRECTION_VERSION,
+            "campaign_id": advertisement["campaign_id"],
+            "advertisement_contract_sha256": advertisement["contract_sha256"],
+            "art_direction_request_sha256": request_sha,
+            "director_packet_sha256": packet_sha,
+            "director_repair_report_sha256": _sha_text(_json(repair)),
+            "reference_asset_manifest_sha256": _sha_text(_json(assets)),
+            "product_prepared_role_sha256": prepared_product_sha,
+            "palette_source": source,
+            "palette_carrier_status": carrier_status,
+            "palette": palette,
+            "contrast": contrast,
+            "automatic": True,
+            "ready": True,
+        }
+        art_contract["contract_sha256"] = _sha_text(_json(art_contract))
+        _validate_schema(
+            art_contract,
+            "advertisement_art_direction_v2.schema.json",
+            "Advertisement art-direction contract",
+        )
+        repair_count = len(contrast["repairs"])
+        status = (
+            f"Advertisement v2 art direction selected {source.replace('_', ' ')}; "
+            f"palette carrier={carrier_status}; {repair_count} automatic contrast repair"
+            f"{'s' if repair_count != 1 else ''}."
+        )
+        return _json(art_contract), status, True
+
+
 def _normalize_tagged_lyrics(value: Any, effective_mode: str) -> str:
     lyrics = str(value or "").strip()
     if effective_mode == "instrumental":
@@ -1312,6 +2004,9 @@ class DiffusionGemmaAdvertisementMusic3PromptAdapter:
 
 NODE_CLASS_MAPPINGS = {
     "DiffusionGemmaAdvertisementWorkflowControls": DiffusionGemmaAdvertisementWorkflowControls,
+    "DiffusionGemmaAdvertisementWorkflowControlsV2": DiffusionGemmaAdvertisementWorkflowControlsV2,
+    "DiffusionGemmaAdvertisementArtDirectionRequestV2": DiffusionGemmaAdvertisementArtDirectionRequestV2,
+    "DiffusionGemmaAdvertisementArtDirectionCompilerV2": DiffusionGemmaAdvertisementArtDirectionCompilerV2,
     "DiffusionGemmaAdvertisementCampaignContract": DiffusionGemmaAdvertisementCampaignContract,
     "DiffusionGemmaAdvertisementReferenceContract": DiffusionGemmaAdvertisementReferenceContract,
     "DiffusionGemmaAdvertisementReferenceAssetPrep": DiffusionGemmaAdvertisementReferenceAssetPrep,
@@ -1321,6 +2016,9 @@ NODE_CLASS_MAPPINGS = {
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "DiffusionGemmaAdvertisementWorkflowControls": "DiffusionGemma Advertisement Workflow Controls",
+    "DiffusionGemmaAdvertisementWorkflowControlsV2": "DiffusionGemma Advertisement Workflow Controls v2",
+    "DiffusionGemmaAdvertisementArtDirectionRequestV2": "DiffusionGemma Advertisement Art Direction Request v2",
+    "DiffusionGemmaAdvertisementArtDirectionCompilerV2": "DiffusionGemma Advertisement Art Direction Compiler v2",
     "DiffusionGemmaAdvertisementCampaignContract": "DiffusionGemma Advertisement Campaign Contract",
     "DiffusionGemmaAdvertisementReferenceContract": "DiffusionGemma Advertisement Reference Contract",
     "DiffusionGemmaAdvertisementReferenceAssetPrep": "DiffusionGemma Advertisement Reference Asset Prep & Hash",
@@ -1333,9 +2031,16 @@ __all__ = [
     "CAMPAIGN_SCHEMA",
     "REFERENCE_SCHEMA",
     "SOUNDTRACK_SCHEMA",
+    "ART_DIRECTION_REQUEST_SCHEMA_V2",
+    "ART_DIRECTION_SCHEMA_V2",
+    "ART_DIRECTION_VERSION",
+    "ART_DIRECTION_PALETTE_LINE_PREFIX",
     "ADVERTISEMENT_PERFORMANCE_MODES",
     "ADVERTISEMENT_PERFORMANCE_CARRIER_MODES",
     "DiffusionGemmaAdvertisementWorkflowControls",
+    "DiffusionGemmaAdvertisementWorkflowControlsV2",
+    "DiffusionGemmaAdvertisementArtDirectionRequestV2",
+    "DiffusionGemmaAdvertisementArtDirectionCompilerV2",
     "DiffusionGemmaAdvertisementCampaignContract",
     "DiffusionGemmaAdvertisementReferenceContract",
     "DiffusionGemmaAdvertisementReferenceAssetPrep",

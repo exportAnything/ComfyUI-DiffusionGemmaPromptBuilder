@@ -1186,32 +1186,6 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
     )
     assert "minimax_h3_noncanonical_time_range" in unsafe_decimal_reasons
     assert "minimax_h3_cut_timestamp_invalid" in unsafe_decimal_reasons
-    malformed_retry_prompt = (
-        f"subject_definitions:\n{unlabeled_sections['subject_definitions']}\n\n"
-        f"summary:\n{unlabeled_sections['summary']}\n\n"
-        f"retention_analysis:\n{unlabeled_sections['retention_analysis']}\n\n"
-        "detail_description:\nThe animation remains 2D hand-drawn.\n\n[Shot 1] A wide shot of\n\n"
-        "detailed_description:\n\n"
-        f"overall_soundscape:\n{unlabeled_sections['overall_soundscape']}\n\n"
-        f"non_diegetic_music:\n{unlabeled_sections['non_diegetic_music']}"
-    )
-
-    def refinement_response(prompt: str) -> str:
-        return (
-            f"{dg.FINAL_JSON_OPEN}"
-            + json.dumps(
-                {
-                    "ltx_prompt": "",
-                    "ideogram_prompt": "",
-                    "minimax_h3_prompt": prompt,
-                    "negative_prompt": "",
-                    "scene_segments": [],
-                    "metadata": {},
-                }
-            )
-            + f"{dg.FINAL_JSON_CLOSE}"
-        )
-
     runtime = dg.RuntimeConfig(
         model_path="mock",
         backend="transformers_inprocess",
@@ -1230,18 +1204,19 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
         minimax_h3_mode="ref2va",
     )
 
-    def run_refinement(outputs: list, generation_context=retry_context, generation_target=retry_target):
+    def run_bounded_authoring(outputs: list, generation_context=retry_context, generation_target=retry_target):
         backend_prompts = []
-        original_run_backend = dg._run_backend
+        original_run_backend = dg._run_backend_for_packet
 
-        def fake_run_backend(_config, prompt, _media_context, _max_new_tokens, node_id=None):
+        def fake_run_backend(_config, prompt, _media_context, _max_new_tokens, _node_id, options, _backend_results):
             backend_prompts.append(prompt)
+            options.call_budget.claim()
             output = outputs[len(backend_prompts) - 1]
             if isinstance(output, Exception):
                 raise output
             return output
 
-        dg._run_backend = fake_run_backend
+        dg._run_backend_for_packet = fake_run_backend
         try:
             result = dg._run_generation_packet(
                 runtime,
@@ -1252,169 +1227,66 @@ def test_minimax_h3_ref2va_structure_repair_and_generation_gate():
                 max_output_chars=8000,
             )
         finally:
-            dg._run_backend = original_run_backend
+            dg._run_backend_for_packet = original_run_backend
         return result, backend_prompts
 
-    subject_alias_response = refinement_response(subject_alias_prompt)
-    subject_alias_context = _h3_ref_context(reported_user_prompt, unlabeled_manifest)
-    subject_alias_generation, subject_alias_backend_prompts = run_refinement(
-        [subject_alias_response],
-        subject_alias_context,
-        retry_target,
+    simple_context = dg.GemmaContext(
+        user_prompt="Create one short visual scene.",
+        source="none",
+        media_metadata={"source": "none", "duration_seconds": 8.0},
     )
-    assert len(subject_alias_backend_prompts) == 1, len(subject_alias_backend_prompts)
-    assert subject_alias_generation[0]["minimax_h3_prompt"] == subject_alias_repaired
-    assert subject_alias_generation[6]["ready_for_generation"] is True, subject_alias_generation[6]
-    assert "minimax_h3_refinement" not in subject_alias_generation[6], subject_alias_generation[6]
+    simple_target = dg._make_target_profile_config(
+        target_profile="minimax_h3",
+        target_duration_seconds=8.0,
+        audio_mode="visual_only",
+        minimax_h3_mode="t2va",
+    )
+    simple_prompt = (
+        "integrated_multimodal_description: [Shot 1] A person crosses a quiet room in a wide view.\n\n"
+        "overall_soundscape: N/A\n\nnon_diegetic_music: N/A"
+    )
+    valid_response = valid_retry_prompt
+    first_pass_success, first_pass_prompts = run_bounded_authoring(
+        [simple_prompt, valid_response], simple_context, simple_target
+    )
+    assert len(first_pass_prompts) == 1, len(first_pass_prompts)
+    assert first_pass_success[6]["minimax_h3_authoring_path"] == "native_bounded", first_pass_success[6]
+    assert first_pass_success[6]["model_call_count"] == 1, first_pass_success[6]
+    assert first_pass_success[6]["max_authoring_calls"] == 2, first_pass_success[6]
+    assert first_pass_success[6]["ready_for_generation"] is True, first_pass_success[6]
 
-    subject_usage_refinement_prompt = dg._build_minimax_h3_refinement_prompt(
-        reported_user_prompt,
-        ambiguous_alias_prompt,
-        20.0,
-        "auto_scene_audio",
-        ["minimax_h3_ref_subject_usage_invalid"],
-        "ref2va",
-        unlabeled_manifest,
-    )
-    assert "Every defined <Subject N> must have its own retention_analysis line" in subject_usage_refinement_prompt
-    assert "Never substitute its source <Picture N> or <Video N> tag" in subject_usage_refinement_prompt
-    assert "use its <Picture N> or <Video N> source only as provenance" in subject_usage_refinement_prompt
-
-    timestamp_refinement_prompt = dg._build_minimax_h3_refinement_prompt(
-        unlabeled_user_prompt,
-        range_retry_prompt,
-        20.0,
-        "auto_scene_audio",
-        ["minimax_h3_cut_timestamp_invalid"],
-        "ref2va",
-        unlabeled_manifest,
-    )
-    assert "Shot 1 must begin exactly with '[Shot 1]' and no timestamp" in timestamp_refinement_prompt
-    assert "Never write start-end ranges" in timestamp_refinement_prompt
-    assert "'[Shot N] At MM:SS.mmm, the camera cuts to ...'" in timestamp_refinement_prompt
-
-    initial_response = refinement_response(unlabeled_repaired)
-    malformed_response = refinement_response(malformed_retry_prompt)
-    valid_response = refinement_response(valid_retry_prompt)
-    range_response = refinement_response(range_retry_prompt)
-    mode_mismatch_prompt = (
-        f"integrated_multimodal_description:\n{unlabeled_sections['detailed_description']}\n\n"
-        f"overall_soundscape:\n{unlabeled_sections['overall_soundscape']}\n\n"
-        f"on_diegetic_music:\n{unlabeled_sections['non_diegetic_music']}"
-    )
-    improving_retry_prompt = unlabeled_repaired.replace(
-        "2D hand-drawn cel animation",
-        "2D hand-drawn cel animation with stable ink contours",
+    bounded_bad_prompt = valid_retry_prompt.replace(
+        "\n\nnon_diegetic_music:",
+        "\n\nreview_notes: outside the native six-field contract.\n\nnon_diegetic_music:",
         1,
     )
-    improving_reasons = dg._minimax_h3_ref2va_validation_reasons(
-        improving_retry_prompt,
-        20.0,
-        unlabeled_user_prompt,
-        "auto_scene_audio",
-        8000,
-        unlabeled_manifest,
+    bounded_bad_response = bounded_bad_prompt
+    repaired, repair_prompts = run_bounded_authoring(
+        [bounded_bad_response, valid_response, valid_response]
     )
-    assert improving_reasons, improving_retry_prompt
-    assert not set(improving_reasons).intersection(dg._MINIMAX_H3_CATASTROPHIC_STRUCTURE_REASONS), improving_reasons
-    range_first_pass, range_first_pass_prompts = run_refinement([initial_response, range_response])
-    assert len(range_first_pass_prompts) == 2, len(range_first_pass_prompts)
-    assert range_first_pass[0]["minimax_h3_prompt"] == range_retry_repaired
-    assert range_first_pass[6]["ready_for_generation"] is True, range_first_pass[6]
-    range_first_pass_refinement = range_first_pass[6]["minimax_h3_refinement"]
-    assert range_first_pass_refinement["accepted_attempt"] == 1, range_first_pass_refinement
+    assert len(repair_prompts) == 2, len(repair_prompts)
+    assert "ONE FOCUSED REPAIR" in repair_prompts[1], repair_prompts[1]
+    assert "minimax_h3_extra_top_level_field" in repair_prompts[1], repair_prompts[1]
+    assert repaired[0]["minimax_h3_prompt"] == valid_retry_prompt, repaired[0]
+    assert repaired[6]["model_call_count"] == 2, repaired[6]
+    assert repaired[6]["max_authoring_calls"] == 2, repaired[6]
+    assert repaired[6]["ready_for_generation"] is True, repaired[6]
 
-    first_pass_success, first_pass_prompts = run_refinement([initial_response, valid_response])
-    assert len(first_pass_prompts) == 2, len(first_pass_prompts)
-    first_pass_refinement = first_pass_success[6]["minimax_h3_refinement"]
-    assert first_pass_refinement["accepted_attempt"] == 1, first_pass_refinement
-    assert "retry_attempted" not in first_pass_refinement, first_pass_refinement
-
-    improving_success, improving_success_prompts = run_refinement(
-        [
-            refinement_response(mode_mismatch_prompt),
-            refinement_response(improving_retry_prompt),
-            valid_response,
-        ]
+    failed_repair, failed_repair_prompts = run_bounded_authoring(
+        [bounded_bad_response, bounded_bad_response, valid_response]
     )
-    assert len(improving_success_prompts) == 3, len(improving_success_prompts)
-    assert "stable ink contours" in improving_success_prompts[2]
-    assert "\\non_diegetic_music:" not in improving_success_prompts[2]
-    assert "minimax_h3_ref_missing_subject_definitions" not in improving_success_prompts[2]
-    assert improving_success[6]["ready_for_generation"] is True, improving_success[6]
-    improving_success_refinement = improving_success[6]["minimax_h3_refinement"]
-    assert improving_success_refinement["retry_base"] == "attempt_1", improving_success_refinement
-    assert improving_success_refinement["attempts"][0]["selected_as_retry_base"] is True
+    assert len(failed_repair_prompts) == 2, len(failed_repair_prompts)
+    assert failed_repair[6]["model_call_count"] == 2, failed_repair[6]
+    assert failed_repair[6]["max_authoring_calls"] == 2, failed_repair[6]
+    assert failed_repair[6]["ready_for_generation"] is False, failed_repair[6]
+    assert failed_repair[6]["blocked_reasons"], failed_repair[6]
 
-    retry_success, retry_success_prompts = run_refinement([initial_response, malformed_response, valid_response])
-    assert len(retry_success_prompts) == 3, len(retry_success_prompts)
-    assert "This is the one bounded retry" in retry_success_prompts[2]
-    assert "The shockwave crosses the street and blows dust backward" in retry_success_prompts[2]
-    assert "minimax_h3_battle_result_missing" in retry_success_prompts[2]
-    assert "minimax_h3_ref_detailed_description_short" not in retry_success_prompts[2]
-    assert retry_success[0]["minimax_h3_prompt"] == valid_retry_prompt
-    assert retry_success[6]["ready_for_generation"] is True, retry_success[6]
-    success_refinement = retry_success[6]["minimax_h3_refinement"]
-    assert success_refinement["accepted"] is True, success_refinement
-    assert success_refinement["accepted_attempt"] == 2, success_refinement
-    assert success_refinement["retry_base"] == "initial", success_refinement
-
-    retry_failure, retry_failure_prompts = run_refinement([initial_response, malformed_response, malformed_response])
-    assert len(retry_failure_prompts) == 3, len(retry_failure_prompts)
-    assert retry_failure[0]["minimax_h3_prompt"] == unlabeled_repaired
-    assert retry_failure[6]["ready_for_generation"] is False, retry_failure[6]
-    assert "minimax_h3_battle_result_missing" in retry_failure[6]["blocked_reasons"], retry_failure[6]
-    failure_refinement = retry_failure[6]["minimax_h3_refinement"]
-    assert failure_refinement["accepted"] is False, failure_refinement
-    assert len(failure_refinement["attempts"]) == 2, failure_refinement
-    assert failure_refinement["best_candidate_attempt"] == 0, failure_refinement
-
-    improving_failure, _improving_failure_prompts = run_refinement(
-        [
-            refinement_response(mode_mismatch_prompt),
-            refinement_response(improving_retry_prompt),
-            malformed_response,
-        ]
+    repair_exception, exception_prompts = run_bounded_authoring(
+        [bounded_bad_response, RuntimeError("mock focused repair failure"), valid_response]
     )
-    assert improving_failure[6]["ready_for_generation"] is False, improving_failure[6]
-    improving_failure_refinement = improving_failure[6]["minimax_h3_refinement"]
-    assert improving_failure_refinement["best_candidate_attempt"] == 1, improving_failure_refinement
-    assert improving_failure_refinement["candidate_reasons"] == improving_reasons, improving_failure_refinement
-    assert improving_failure_refinement["last_candidate_reasons"] != improving_reasons, improving_failure_refinement
-    assert improving_failure_refinement["attempts"][0]["selected_as_retry_base"] is True
-
-    semantic_rank = dg._minimax_h3_refinement_candidate_rank(
-        colon_subject_prompt,
-        [
-            "minimax_h3_shot_camera_unspecified",
-            "minimax_h3_requested_final_hold_missing",
-            "minimax_h3_unresolved_final_state",
-            "minimax_h3_battle_result_missing",
-            "minimax_h3_orphaned_sound_event",
-        ],
-        True,
-    )
-    incomplete_rank = dg._minimax_h3_refinement_candidate_rank(
-        "subject_definitions:\npartial",
-        [
-            "minimax_h3_ref_missing_summary",
-            "minimax_h3_ref_missing_retention_analysis",
-            "minimax_h3_ref_missing_detailed_description",
-            "minimax_h3_ref_missing_overall_soundscape",
-        ],
-        True,
-    )
-    assert semantic_rank < incomplete_rank, (semantic_rank, incomplete_rank)
-    assert dg._minimax_h3_refinement_candidate_rank(colon_subject_prompt, [], False) > semantic_rank
-    assert dg._minimax_h3_refinement_candidate_rank(colon_subject_prompt, [], True, "salvaged") > semantic_rank
-
-    exception_failure, exception_prompts = run_refinement([initial_response, RuntimeError("mock refinement failure")])
     assert len(exception_prompts) == 2, len(exception_prompts)
-    assert exception_failure[0]["minimax_h3_prompt"] == unlabeled_repaired
-    assert exception_failure[6]["ready_for_generation"] is False, exception_failure[6]
-    exception_refinement = exception_failure[6]["minimax_h3_refinement"]
-    assert "mock refinement failure" in exception_refinement["error"], exception_refinement
-    assert "backend_seconds" in exception_refinement["attempts"][0], exception_refinement
+    assert repair_exception[6]["ready_for_generation"] is False, repair_exception[6]
+    assert "mock focused repair failure" in repair_exception[6]["repair_error"], repair_exception[6]
 
 
 def test_minimax_h3_reference_context_preserves_picture_batch_with_video():

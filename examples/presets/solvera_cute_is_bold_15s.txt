@@ -1,0 +1,122 @@
+ultimate prompt:
+
+Create a 15-second, 9:16, 24fps high-impact anime fashion commercial.
+THEME:
+SOLVÉRA — “KAWAII IS POWER”
+STYLE:
+Harajuku Kawaii × Decora × Y2K × Cyber Kawaii × Punk Kawaii × Japanese anime opening × premium fashion campaign × fast motion graphics.
+Cute, sexy, wild, stylish, rebellious, youthful and visually explosive — never childish.
+CHARACTER — HIGHEST PRIORITY:
+One adult East Asian anime woman with refined Japanese-anime features, sharp playful eyes, slim feminine curves, long legs and confident fashion-model energy.
+Keep her exact identity, face, hairstyle, age and body proportions consistent throughout.
+Outfits may change, but never redesign the character.
+VISUAL RULE:
+Every shot should combine:
+character motion + camera motion + foreground motion + background graphics.
+Use strong parallax, foreground wipes, oversized hair clips, beads, hearts, stars, ribbons, plush charms, metallic bags, stickers, Purikura photos, manga speed lines, halftone, print misregistration, chromatic offset and huge typography.
+Alternate camera moves:
+Tracking / Orbit / Roll / Crane Up / Pull Back / Whip Pan / Foreground Pass.
+0–1s — KAWAII HOOK
+Extreme close-up through giant colorful accessories. 18mm camera rushes toward her face.
+She lowers colorful sunglasses and looks directly at camera.
+Huge text slams in:
+“KAWAII!”
+Small Japanese text:
+“かわいい、爆発。”
+RGB flash, sticker burst, giant heart wipes the lens.
+1–2.2s — DECORA
+Pink × yellow.
+She walks toward camera while beads, ribbons, stars and clips fly onto her styling.
+Low-angle tracking, slight camera roll.
+Text:
+“MORE! MORE!”
+2.2–3.3s — HARAJUKU Y2K
+Silver × cyan.
+Metallic bag wipes across lens.
+She appears, performs a fast turn and looks back over her shoulder.
+Purikura frames and chrome graphics follow her movement.
+Text:
+“COLOR ME”
+3.3–4.4s — SWEET LOLITA MIX
+Lavender × mint.
+Giant bows, lace and ribbons float around her.
+Fast 90° orbit while she spins in the opposite direction.
+Text:
+“MIX IT UP”
+4.4–5.6s — THREE-WAY SPLIT
+Same heroine appears in three panels:
+DECORA / Y2K / LOLITA.
+Different camera motion and poses in each panel.
+Large text across all three:
+“SWITCH!”
+5.6–6.8s — CYBER KAWAII
+Black × cyan × hot pink × chrome.
+She walks toward camera and reaches toward the lens.
+Camera passes under her hand into a low angle.
+Neon hearts and graphics orbit her.
+Text:
+“NO RULES”
+Her hand covers the lens.
+6.8–7.8s — TYPOGRAPHY EXPLOSION
+Black × pink.
+Huge Japanese typography:
+“かわいいは自由。”
+Repeated “NO RULES” layers in the background.
+Camera flies through giant letterforms.
+Torn paper, ink splashes, scratches, print-offset effects.
+7.8–9s — PUNK KAWAII
+Black × shocking pink.
+She starts crouched, suddenly rises.
+Low-angle camera cranes upward with slight roll.
+She whips her cropped jacket as chains and bows explode outward.
+Text:
+“TOO MUCH?”
+9–10s — MAXIMUM KAWAII
+Extreme face close-up.
+Rapid pull-back reveals a huge space overwhelmed by clips, stars, hearts, ribbons, plush charms and stickers.
+She barely moves, only raises one eyebrow.
+Text:
+“まだ足りない。”
+At 9.9s, EVERYTHING suddenly stops.
+10–11.2s — SILENT BREAK
+Pure white background.
+Final LOOK: RAINBOW STREET.
+More mature, refined and premium.
+She slowly walks forward two steps while camera dollies backward.
+Almost no VFX.
+Only toy bell + two footsteps.
+Pink ripple appears under her second step.
+11.2–13s — VISUAL EXPLOSION RETURNS
+Dozens of Purikura photo cards showing previous looks fill the space.
+Camera snakes through a huge 3D collage of hearts, stars, ribbons, stickers and magazine graphics.
+End on heroine in final look.
+Text:
+“HARAJUKU MODE”
+13–15s — FINAL HERO
+Hot pink background.
+Heroine holds a confident, sexy fashion pose.
+Huge white typography:
+“KAWAII”
+then
+“IS POWER”
+Then:
+“かわいいは、強い。”
+“SOLVÉRA”
+“OUT NOW”
+She tilts one shoulder and gives a confident smile.
+Tiny heart pops.
+Freeze final frame for 0.2s.
+MUSIC:
+Cute Hyperpop / Harajuku Kawaii Pop, around 150 BPM.
+Heavy kick, clap, bubblegum bass, toy synth, sparkling bells, cute vocal chops.
+0–5.6s: fast hyperpop
+5.6–7.8s: darker cyber section
+7.8–10s: maximum intensity
+9.9s: complete stop
+10–11.2s: bell + footsteps only
+11.2s: full beat explodes back
+13–15s: “KAWAII / IS POWER” hits sync exactly to the beat
+AVOID:
+childlike proportions, chibi style, schoolgirl look, face changes, body changes, identity drift, random outfit errors, static posing, weak camera motion, unreadable typography, generic cute visuals.
+FINAL FEEL:
+A high-budget Japanese anime fashion campaign combining anime-opening energy, fashion editorial styling and premium motion graphics — ultra-kawaii, sexy, rebellious, stylish and unforgettable.

@@ -473,6 +473,98 @@ class AudioAnalysisTests(unittest.TestCase):
         self.assertIn("audio_shorter_than_requested_excerpt", truly_short_failures)
 
 
+class InstrumentalSelectionPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.audio = load_audio_module()
+        cls.selector = cls.audio.DiffusionGemmaAudioCandidateSelector()
+
+    def measured_instrumental(self):
+        # Gate measurements captured from prompt 231b10e1-f7a6-4fdf-90eb-8e524f00b084.
+        # Its only failure was the vocal proxy despite an instrumental blueprint.
+        return {
+            "schema": "diffusiongemma.decoded_audio_analysis", "version": 1,
+            "waveform_sha256": "bd06b32569c6d503924ba4663d36abeff3240baab5c5bb23d5b655f618cc853c",
+            "duration_seconds": 90.0, "expected_bpm": 95.0,
+            "detected_bpm_raw": 47.66949152542373, "detected_bpm": 95.338983,
+            "tempo_relation": "half_time_detected", "canonical_tempo_relative_error": 0.0035682421052631464,
+            "rms_dbfs": -13.979356598402465, "clipped_sample_fraction": 4.050925781484693e-06,
+            "spectral_flatness_mean": 0.06410664626575518, "tonal_clarity": 0.2235989180011433,
+            "tonal_window_stability": 0.7658768802464135, "tonal_window_count": 44,
+            "onset_density_per_second": 2.2777777777777777, "remote_tonal_jump_rate": 0.0,
+            "tonal_transition_stability": 0.9883720930232558, "production_score": 0.870235686535608,
+            "suggested_excerpt": {
+                "start_seconds": 9.0, "duration_seconds": 8.0, "score": 0.9279943662410108,
+                "rms_dbfs": -13.609641512637705, "onset_density_per_second": 2.625,
+                "vocal_presence_proxy": 0.4, "likely_vocal_active_proxy": False,
+                "confident_key_transition_window_count": 4, "tonal_family_consistency": 1.0,
+                "remote_tonal_jump_rate": 0.0, "parallel_major_minor_flip_rate": 0.0,
+                "tonal_transition_stability": 1.0, "low_density_visual_recovery_coverage": 1.0,
+            },
+        }
+
+    def failures(self, analysis, **settings):
+        return self.audio._candidate_failures(
+            analysis, excerpt_duration_seconds=8.0, minimum_score=0.52, **settings
+        )
+
+    def test_measured_instrumental_passes_only_when_declared_instrumental(self):
+        analysis = self.measured_instrumental()
+        self.assertEqual(self.failures(analysis), ["no_non_silent_vocal_active_proxy_window"])
+        self.assertEqual(self.failures(analysis, vocal_mode="vocal_hook"), ["no_non_silent_vocal_active_proxy_window"])
+        self.assertEqual(self.failures(analysis, vocal_mode="instrumental"), [])
+
+    def test_instrumental_keeps_every_independent_integrity_and_quality_gate(self):
+        cases = (
+            ({"duration_seconds": 7.0}, {}, "audio_shorter_than_requested_excerpt"),
+            ({"rms_dbfs": -60.0}, {}, "silent_or_near_silent"),
+            ({"clipped_sample_fraction": 0.03}, {}, "excessive_clipping"),
+            ({"spectral_flatness_mean": 0.50, "tonal_clarity": 0.02}, {}, "broadband_noise_or_artifact_like_spectrum"),
+            ({"production_score": 0.40}, {}, "production_score_below_threshold"),
+            ({"onset_density_per_second": 9.0}, {}, "excessive_onset_density"),
+            ({}, {"onset_density_per_second": 5.0}, "selected_excerpt_onset_density_above_empirical_limit"),
+            ({"tonal_window_stability": 0.10}, {}, "unstable_tonal_windows"),
+            ({}, {"tonal_family_consistency": 0.30}, "selected_excerpt_tonal_family_inconsistent"),
+            ({"tempo_relation": "unrelated"}, {}, "tempo_undetected_or_unrelated"),
+        )
+        for global_values, excerpt_values, reason in cases:
+            with self.subTest(reason=reason):
+                analysis = self.measured_instrumental()
+                analysis.update(global_values)
+                analysis["suggested_excerpt"].update(excerpt_values)
+                self.assertEqual(self.failures(analysis, vocal_mode="instrumental"), [reason])
+
+    def test_instrumental_cannot_bypass_double_time_vocal_evidence(self):
+        analysis = self.measured_instrumental()
+        analysis.update(tempo_relation="double_time_detected", canonical_tempo_relative_error=0.0)
+        self.assertEqual(self.failures(analysis, vocal_mode="instrumental"), ["double_time_outside_low_pressure_contract"])
+        self.assertFalse(self.audio._is_canonically_aligned_low_pressure_double_time(analysis))
+
+    def test_selector_records_mode_in_audit_and_director_reports_without_changing_audio(self):
+        source = synthetic_song()
+        with mock.patch.object(self.audio, "analyze_decoded_audio", return_value=self.measured_instrumental()):
+            original = self.selector.select(1, "auto_select", 95.0, 8.0, 0.52, candidate_1=source)
+            instrumental = self.selector.select(1, "auto_select", 95.0, 8.0, 0.52, candidate_1=source, vocal_mode=" Instrumental ")
+        self.assertFalse(original[6])
+        self.assertEqual(json.loads(original[4])["settings"]["vocal_mode"], "vocal_hook")
+        self.assertTrue(instrumental[6], instrumental[5])
+        self.assertIs(instrumental[0], source)
+        self.assertEqual(instrumental[1], 9.0)
+        for report_index in (3, 4):
+            report = json.loads(instrumental[report_index])
+            self.assertEqual(report["settings"]["vocal_mode"], "instrumental")
+            self.assertEqual(report["selection_policy_revision"], 5)
+
+    def test_invalid_mode_fails_before_measurement_or_lazy_generation(self):
+        with mock.patch.object(self.audio, "analyze_decoded_audio") as analyze:
+            for mode in ("", "auto", "vocal", None):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "vocal_mode must be"):
+                    self.selector.select(1, "auto_select", 95.0, 8.0, 0.52, vocal_mode=mode)
+                with self.subTest(lazy_mode=mode), self.assertRaisesRegex(ValueError, "vocal_mode must be"):
+                    self.selector.check_lazy_status(candidate_count=1, vocal_mode=mode, candidate_1=None)
+            analyze.assert_not_called()
+
+
 class AudioSelectorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -648,7 +740,7 @@ class AudioSelectorTests(unittest.TestCase):
         self.assertTrue(result[6], result[5])
         self.assertIs(result[0], second_audio)
         audit = json.loads(result[4])
-        self.assertEqual(audit["selection_policy_revision"], 4)
+        self.assertEqual(audit["selection_policy_revision"], 5)
         self.assertEqual(audit["selected_candidate_index"], 2)
         self.assertTrue(all(entry["passed"] for entry in audit["candidates"]))
         self.assertTrue(

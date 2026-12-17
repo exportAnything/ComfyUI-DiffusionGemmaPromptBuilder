@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
+import torch
+
 
 ROOT = Path(__file__).resolve().parents[1]
 COMFY_ROOT = ROOT.parents[1]
@@ -126,6 +128,46 @@ class MiniMaxH3Ref2VADeterministicContractRepairTests(unittest.TestCase):
             1,
         )
         return self.nodes._rebuild_minimax_h3_ref_prompt(sections)
+
+    def test_actual_multiline_cut_repair_passes_without_another_model_call(self) -> None:
+        saved = json.loads((ROOT / "tests/fixtures/ref2va_multiline_cut_response.json").read_text(encoding="utf-8"))
+        manifest = ("<Picture 1>: girl identity and original forest environment.\n"
+                    "<Picture 2>: bunny identity and appearance authority.\n"
+                    "<Audio 1>: approved soundtrack and exact performance timing.")
+        context = self.nodes.GemmaContext(user_prompt="An Anime-inspired and Ghibli-inspired girl and bunny adventure.", source="image",
+            images=torch.zeros(2, 8, 8, 3), media_metadata={"minimax_h3_reference_manifest": manifest})
+        target = self.nodes.TargetProfileConfig(target_profile="minimax_h3", minimax_h3_mode="ref2va", target_duration_seconds=30,
+            minimax_h3_shot_count="4", minimax_h3_dialogue_mode="off")
+        self.assertEqual(self.nodes._minimax_h3_ref2va_validation_reasons(saved["native_prompt"], 30, context.user_prompt,
+            reference_manifest=manifest, minimax_h3_shot_count="4", minimax_h3_dialogue_mode="off"), [])
+        runtime = self.nodes.RuntimeConfig("local/test", "transformers_inprocess", "auto", "none", True, "keep_loaded", 0, status={"ready": True})
+        with patch.object(self.nodes, "_run_backend_for_packet", return_value=saved["raw_response"]) as backend:
+            result = self.nodes._run_generation_packet_legacy(runtime, context, target, runtime_required=True, manage_unload=False)
+        self.assertEqual(backend.call_count, 1)
+        self.assertTrue(result[6]["ready_for_generation"], result[6]["blocked_reasons"])
+        self.assertFalse(result[6]["used_template_fallback"])
+        self.assertTrue(result[6]["json_parse_valid"])
+        prompt = result[0]["minimax_h3_prompt"]
+        for stamp in ("00:07.458", "00:14.750", "00:22.542"):
+            self.assertIn(f"At {stamp},\nthe shot cuts to:", prompt)
+        for phrase in ("pulls a glowing flower from her pocket", "jumps onto <Subject 1>'s shoulder", "float toward a massive copper moon", "lands back in the original sunlit forest"):
+            self.assertIn(phrase, prompt)
+
+    def test_multiline_cut_exception_does_not_accept_unknown_fields_or_outside_timeline(self) -> None:
+        original = self.valid_prompt()
+        for field in ("director_notes", "camera_note", "extra_field"):
+            with self.subTest(field=field):
+                candidate = original.replace("[Shot 2] At 00:04.500, ", f"[Shot 2] At 00:04.500,\n{field}: ")
+                self.assertIn("minimax_h3_extra_top_level_field", self.reasons(candidate))
+        for field in ("subject_definitions", "summary", "retention_analysis", "overall_soundscape", "non_diegetic_music"):
+            sections = self.nodes._minimax_h3_ref_sections(original)
+            sections[field] += "\n[Shot 2] At 00:04.500,\nthe shot cuts to: a new scene."
+            with self.subTest(section=field):
+                self.assertIn("minimax_h3_extra_top_level_field", self.reasons(self.nodes._rebuild_minimax_h3_ref_prompt(sections)))
+        for prefix in ("[Shot 1] ", "[Shot 2] ", "An unmarked transition. "):
+            candidate = original.replace("[Shot 2] At 00:04.500, ", prefix + "\nthe shot cuts to: ")
+            with self.subTest(prefix=prefix):
+                self.assertIn("minimax_h3_extra_top_level_field", self.reasons(candidate))
 
     def test_exact_three_reason_candidate_repairs_before_model_retry(self) -> None:
         candidate = self.exact_trio_candidate()
@@ -1007,6 +1049,60 @@ class MiniMaxH3Ref2VADeterministicContractRepairTests(unittest.TestCase):
         )
         self.assertNotIn("minimax_h3_ref_retention_invalid", self.reasons(repaired))
 
+    def test_actual_chapter_retains_inline_picture_citations_when_audio_row_is_added(self) -> None:
+        raw = (ROOT / "tests/fixtures/ref2va_inline_retention_response.txt").read_text(encoding="utf-8")
+        original = self.nodes._extract_json_object(raw)["minimax_h3_prompt"]
+        authored_rows = original.split("retention_analysis:\n", 1)[1].split("\n\ndetailed_description:", 1)[0]
+        manifest = ("<Picture 1>: girl identity and original forest environment.\n"
+                    "<Picture 2>: bunny identity and appearance authority.\n"
+                    "<Audio 1>: approved soundtrack excerpt; exact performance timing and audible content authority.")
+        context = self.nodes.GemmaContext(user_prompt="An Anime-inspired and Ghibli-inspired girl and bunny adventure.", source="image",
+            images=torch.zeros(2, 8, 8, 3), media_metadata={"minimax_h3_reference_manifest": manifest})
+        target = self.nodes.TargetProfileConfig(target_profile="minimax_h3", minimax_h3_mode="ref2va", target_duration_seconds=30,
+            minimax_h3_shot_count="4", minimax_h3_dialogue_mode="off")
+        packet, valid, warning = self.nodes.repair_or_salvage_prompt_packet(raw, context, target)
+        self.assertTrue(valid)
+        self.assertEqual(warning, "")
+        repaired = packet["minimax_h3_prompt"]
+        rows = self.nodes._minimax_h3_ref_sections(repaired)["retention_analysis"]
+        self.assertEqual(rows, authored_rows + "\n<Audio 1>: fully_copy - approved soundtrack excerpt; exact performance timing and audible content authority.")
+        self.assertEqual(self.nodes._minimax_h3_ref2va_validation_reasons(repaired, 30, context.user_prompt,
+            reference_manifest=manifest, minimax_h3_shot_count="4", minimax_h3_dialogue_mode="off"), [])
+
+    def test_retention_repair_preserves_inline_sources_and_exclusions_across_mixed_rows(self) -> None:
+        details = {
+            "<Subject 1>": "Preserve only the girl from <Picture 1> (girl identity); exclude the girl in <Picture 2> and its wardrobe.",
+            "<Subject 2>": "Preserve the bunny from <Picture 2>; exclude the bunny in <Picture 1> and all <Subject 1> facial details.",
+            "<Picture 1>": "Use forest lighting only; preserve no character designs from <Video 1>.",
+            "<Picture 2>": "Use bunny markings only; do not copy the girl in <Picture 2>.",
+            "<Video 1>": "Retain motion timing with <Audio 1>; identity remains assigned to <Picture 1> and <Picture 2>.",
+            "<Audio 1>": "Copy approved <Audio 1> timing exactly; do not replace it using <Video 1> audio.",
+        }
+        markers = ["fully_preserved", "fully_preserved", "attribute_transfer", "weak_reference", "attribute_transfer", "fully_preserved"]
+        declarations = ["<Subject 1>", "<Subject 2> (bunny identity)", "<Picture 1> [environment only]", "<Picture 2>", "<Video 1> (motion) [timing]", "<Audio 1>"]
+        sections = {"subject_definitions": "\n".join(f"{tag}: {detail}" for tag, detail in details.items()),
+                    "retention_analysis": "\n".join(f"{row}: {marker} - {detail}" for row, marker, detail in zip(declarations, markers, details.values()))}
+        self.nodes._repair_minimax_h3_ref_retention_rows(sections)
+        expected_markers = markers[:-1] + ["fully_copy"]
+        expected = "\n".join(f"{tag}: {marker} - {detail}" for (tag, detail), marker in zip(details.items(), expected_markers))
+        self.assertEqual(sections["retention_analysis"], expected)
+        self.nodes._repair_minimax_h3_ref_retention_rows(sections)
+        self.assertEqual(sections["retention_analysis"], expected)
+
+    def test_invalid_following_retention_marker_is_a_row_boundary_not_inline_prose(self) -> None:
+        sections = {"subject_definitions": "<Subject 1>: The girl from <Picture 1>.\n<Audio 1>: The exact approved music excerpt.",
+                    "retention_analysis": "<Subject 1>: fully_preserved - Keep identity from <Picture 1>; exclude the other girl.\n<Audio 1> [locked]: invalid_marker - Keep all phrasing from <Audio 1>."}
+        self.nodes._repair_minimax_h3_ref_retention_rows(sections)
+        self.assertEqual(sections["retention_analysis"], "<Subject 1>: fully_preserved - Keep identity from <Picture 1>; exclude the other girl.\n<Audio 1>: fully_copy - Keep all phrasing from <Audio 1>.")
+
+    def test_retention_repair_does_not_hide_undefined_inline_reference(self) -> None:
+        sections = self.nodes._minimax_h3_ref_sections(self.valid_prompt())
+        sections["retention_analysis"] = sections["retention_analysis"].replace("across all shots.", "across all shots using <Picture 99>; keep its identity.").replace("<Audio 1>: fully_copy", "<Audio 1>: fully_preserved")
+        candidate = self.nodes._rebuild_minimax_h3_ref_prompt(sections)
+        repaired = self.nodes._repair_minimax_h3_ref2va_structure(candidate, self.user_prompt(), self.manifest(), 15.0)
+        self.assertIn("<Picture 99>; keep its identity.", repaired)
+        self.assertIn("minimax_h3_ref_undefined_tag", self.reasons(repaired))
+
     def test_nonmonotonic_cut_repairs_only_conflicting_timestamp(self) -> None:
         candidate = self.valid_prompt().replace(
             "[Shot 3] At 00:09.000,",
@@ -1045,6 +1141,78 @@ class MiniMaxH3Ref2VADeterministicContractRepairTests(unittest.TestCase):
 
         self.assertEqual(repaired, candidate)
         self.assertIn("minimax_h3_cut_timestamp_out_of_range", self.reasons(repaired))
+
+    def test_saved_mars_chapter_keeps_unused_forest_as_optional_reference_context(self) -> None:
+        raw = (ROOT / "tests/fixtures/ref2va_unused_source_environment_response.txt").read_text(encoding="utf-8")
+        native = self.nodes._extract_json_object(raw)["minimax_h3_prompt"]
+        sections = self.nodes._minimax_h3_ref_sections(native)
+        original = copy.deepcopy(sections)
+        self.nodes._repair_minimax_h3_ref_subject_timeline_labels(sections)
+        context_note = "The source setting <Subject 2> is reference context only; retain its appearance if shown, while the authored action determines whether it is present."
+        self.assertEqual(sections["detailed_description"].replace(context_note + " ", "", 1), original["detailed_description"])
+        for name in ("subject_definitions", "summary", "retention_analysis", "overall_soundscape", "non_diegetic_music"):
+            self.assertEqual(sections[name], original[name])
+        self.assertNotIn("The setting is <Subject 2>", sections["detailed_description"])
+        self.assertNotIn("wooded", sections["detailed_description"])
+        self.assertNotIn("trees", sections["detailed_description"])
+        self.assertIn("Martian-like rocky landscape", sections["detailed_description"])
+        self.nodes._repair_minimax_h3_ref_subject_timeline_labels(sections)
+        self.assertEqual(sections["detailed_description"].count(context_note), 1)
+        manifest = ("<Picture 1>: girl identity and source wooded environment appearance.\n"
+                    "<Picture 2>: bunny identity and fur markings.\n"
+                    "<Audio 1>: approved soundtrack excerpt timing and performance.")
+        user = "The girl and bunny continue their magical adventure across Mars in hand-drawn 2D animation."
+        context = self.nodes.GemmaContext(user_prompt=user, images=torch.zeros(2, 4, 4, 3), source="image",
+            media_metadata={"minimax_h3_mode": "ref2va", "minimax_h3_reference_manifest": manifest, "duration_seconds": 30})
+        target = self.nodes.TargetProfileConfig(target_profile="minimax_h3", minimax_h3_mode="ref2va", target_duration_seconds=30,
+            minimax_h3_shot_count="4", minimax_h3_dialogue_mode="off", audio_mode="auto_scene_audio")
+        runtime = self.nodes.RuntimeConfig("unused-local-checkpoint", "transformers_inprocess", "auto", "none", True,
+            "unload_after_run", 20, status={"ready": True, "supports_pixels": False})
+        with patch.object(self.nodes, "_run_backend_for_packet", return_value=raw) as backend:
+            result = self.nodes._run_generation_packet_legacy(runtime, context, target, runtime_required=True,
+                max_output_chars=20_000, manage_unload=False)
+        self.assertEqual(backend.call_count, 1)
+        self.assertTrue(result[-1]["ready_for_generation"], result[-1]["blocked_reasons"])
+        self.assertTrue(result[-1]["json_parse_valid"])
+        self.assertFalse(result[-1]["used_template_fallback"])
+        self.assertIn(context_note, result[0]["minimax_h3_prompt"])
+
+    def test_unused_source_actor_is_not_recast_as_environment_context(self) -> None:
+        raw = (ROOT / "tests/fixtures/ref2va_unused_source_environment_response.txt").read_text(encoding="utf-8")
+        sections = self.nodes._minimax_h3_ref_sections(self.nodes._extract_json_object(raw)["minimax_h3_prompt"])
+        sections["subject_definitions"] = sections["subject_definitions"].replace(
+            "wooded area, green grass, various trees with thick brown trunks, dense green foliage, small wild flowers.",
+            "a girl in the wooded environment wearing a separate green dress.")
+        before = sections["detailed_description"]
+        self.nodes._repair_minimax_h3_ref_subject_timeline_labels(sections)
+        self.assertEqual(sections["detailed_description"], before)
+        prompt = self.nodes._rebuild_minimax_h3_ref_prompt(sections)
+        self.assertIn("minimax_h3_ref_subject_usage_invalid", self.nodes._minimax_h3_ref2va_validation_reasons(prompt, 30))
+        sections = self.nodes._minimax_h3_ref_sections(self.nodes._extract_json_object(raw)["minimax_h3_prompt"])
+        sections["detailed_description"] = sections["detailed_description"].replace("<Subject 3>", "the bunny")
+        before = sections["detailed_description"]
+        self.nodes._repair_minimax_h3_ref_subject_timeline_labels(sections)
+        self.assertEqual(sections["detailed_description"], before)
+        self.assertNotIn("<Subject 3>", sections["detailed_description"])
+        prompt = self.nodes._rebuild_minimax_h3_ref_prompt(sections)
+        self.assertIn("minimax_h3_ref_subject_usage_invalid", self.nodes._minimax_h3_ref2va_validation_reasons(prompt, 30))
+
+    def test_source_context_does_not_hide_undefined_picture_or_missing_retention(self) -> None:
+        raw = (ROOT / "tests/fixtures/ref2va_unused_source_environment_response.txt").read_text(encoding="utf-8")
+        original = self.nodes._minimax_h3_ref_sections(self.nodes._extract_json_object(raw)["minimax_h3_prompt"])
+        sections = copy.deepcopy(original)
+        sections["subject_definitions"] = sections["subject_definitions"].replace("<Subject 2>: (<Picture 1>)", "<Subject 2>: (<Picture 99>)")
+        self.nodes._repair_minimax_h3_ref_subject_timeline_labels(sections)
+        reasons = self.nodes._minimax_h3_ref2va_validation_reasons(self.nodes._rebuild_minimax_h3_ref_prompt(sections), 30,
+            reference_manifest="<Picture 1>: girl and source setting.\n<Picture 2>: bunny identity.\n<Audio 1>: approved soundtrack excerpt.")
+        self.assertIn("minimax_h3_ref_undefined_tag", reasons)
+        sections = copy.deepcopy(original)
+        sections["retention_analysis"] = "\n".join(line for line in sections["retention_analysis"].splitlines() if not line.startswith("<Subject 2>:"))
+        self.nodes._repair_minimax_h3_ref_subject_timeline_labels(sections)
+        self.assertEqual(sections["detailed_description"], original["detailed_description"])
+        reasons = self.nodes._minimax_h3_ref2va_validation_reasons(self.nodes._rebuild_minimax_h3_ref_prompt(sections), 30)
+        self.assertIn("minimax_h3_ref_subject_usage_invalid", reasons)
+        self.assertIn("minimax_h3_ref_retention_invalid", reasons)
 
     def test_ambiguous_multi_subject_usage_remains_fail_closed(self) -> None:
         sections = self.nodes._minimax_h3_ref_sections(self.valid_prompt())

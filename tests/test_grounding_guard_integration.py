@@ -2217,7 +2217,7 @@ class GroundingGuardIntegrationTests(unittest.TestCase):
                 scores = torch.rand((1, 256, 17), dtype=torch.float32)
                 processors = kwargs.get("logits_processor")
                 if processors:
-                    observed = processors[0](kwargs["input_ids"], scores, cur_step=1)
+                    observed = processors(kwargs["input_ids"], scores, cur_step=1)
                     if observed is not scores:
                         raise AssertionError("telemetry replaced the scores tensor")
                 token = scores[:, 0, :].argmax(dim=-1, keepdim=True)

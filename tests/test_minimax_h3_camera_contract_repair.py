@@ -164,6 +164,25 @@ class MiniMaxH3CameraContractRepairTests(unittest.TestCase):
             ),
         )
 
+    def test_saved_orbital_camera_response_is_preserved_without_locked_hold(self) -> None:
+        raw = (ROOT / "tests/fixtures/ref2va_orbital_camera_response.txt").read_text(encoding="utf-8")
+        prompt = self.nodes._extract_json_object(raw)["minimax_h3_prompt"]
+        sentence = "The camera executes a dynamic orbital rotation around the spinning girl."
+        self.assertIn(sentence, prompt)
+        self.assertTrue(self.nodes._minimax_h3_shot_has_camera_spec(sentence))
+        repaired, repaired_shots = self.nodes._repair_minimax_h3_unspecified_shot_cameras(prompt, "ref2va")
+        self.assertEqual(repaired, prompt)
+        self.assertEqual(repaired_shots, [])
+        self.assertNotIn(self.nodes._MINIMAX_H3_SAFE_CAMERA_HOLD, repaired)
+
+    def test_planetary_orbital_rotation_is_not_camera_direction(self) -> None:
+        body = "A girl watches a red planet complete an orbital rotation above the horizon."
+        self.assertFalse(self.nodes._minimax_h3_shot_has_camera_spec(body))
+        prompt = "integrated_multimodal_description: [Shot 1] " + body + "\n\noverall_soundscape: Wind.\n\nnon_diegetic_music: N/A"
+        repaired, repaired_shots = self.nodes._repair_minimax_h3_unspecified_shot_cameras(prompt, "t2va")
+        self.assertEqual(repaired_shots, [1])
+        self.assertEqual(repaired.replace(" " + self.nodes._MINIMAX_H3_SAFE_CAMERA_HOLD, ""), prompt)
+
     def test_ref2va_repair_is_confined_to_detailed_description(self) -> None:
         prompt = self.ref2va_prompt()
         original_sections = self.nodes._minimax_h3_ref_sections(prompt)

@@ -1,0 +1,417 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "diffusiongemma.advertisement_treatment_h3_plan@1",
+  "title": "DiffusionGemma Treatment-Driven Advertisement H3 Plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "version",
+    "source_raw_prompt_sha256",
+    "source_contract_sha256",
+    "treatment_contract_sha256",
+    "base_h3_prompt_sha256",
+    "production_duration_seconds",
+    "fps",
+    "total_frames",
+    "source_segment_count",
+    "effective_generation_lane_count",
+    "boundary_selection",
+    "reference_policy",
+    "lanes",
+    "ready",
+    "plan_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "diffusiongemma.advertisement_treatment_h3_plan"
+    },
+    "version": {
+      "const": 1
+    },
+    "source_raw_prompt_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "source_contract_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "treatment_contract_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "base_h3_prompt_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "production_duration_seconds": {
+      "type": "number",
+      "minimum": 5,
+      "maximum": 60
+    },
+    "fps": {
+      "const": 24
+    },
+    "total_frames": {
+      "type": "integer",
+      "minimum": 120,
+      "maximum": 1440
+    },
+    "source_segment_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99
+    },
+    "effective_generation_lane_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "boundary_selection": {
+      "$ref": "#/$defs/boundarySelection"
+    },
+    "reference_policy": {
+      "$ref": "#/$defs/referencePolicy"
+    },
+    "lanes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "$ref": "#/$defs/lane"
+      }
+    },
+    "ready": {
+      "const": true
+    },
+    "plan_sha256": {
+      "$ref": "#/$defs/sha256"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "boundaryMode": {
+      "enum": [
+        "project_start",
+        "relay_continuity",
+        "practical_transition",
+        "hard_cut",
+        "project_end"
+      ]
+    },
+    "boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frame",
+        "seconds",
+        "incoming_segment_index",
+        "mode",
+        "preferred_hard_reset",
+        "selected"
+      ],
+      "properties": {
+        "frame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1439
+        },
+        "seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60
+        },
+        "incoming_segment_index": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 99
+        },
+        "mode": {
+          "enum": [
+            "relay_continuity",
+            "practical_transition",
+            "hard_cut"
+          ]
+        },
+        "preferred_hard_reset": {
+          "type": "boolean"
+        },
+        "selected": {
+          "type": "boolean"
+        }
+      }
+    },
+    "boundarySelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "minimum_lane_seconds",
+        "maximum_lane_seconds",
+        "source_boundary_frames",
+        "selected_boundary_frames",
+        "selected_boundary_modes",
+        "boundaries",
+        "preferred_hard_reset_selected",
+        "retimed_source_segments",
+        "dropped_source_segments",
+        "duplicated_source_segments"
+      ],
+      "properties": {
+        "policy": {
+          "const": "authored_treatment_boundaries_only"
+        },
+        "minimum_lane_seconds": {
+          "const": 5
+        },
+        "maximum_lane_seconds": {
+          "const": 15
+        },
+        "source_boundary_frames": {
+          "type": "array",
+          "maxItems": 98,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1439
+          },
+          "uniqueItems": true
+        },
+        "selected_boundary_frames": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "uniqueItems": true
+        },
+        "selected_boundary_modes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "prefixItems": [
+            {
+              "const": "project_start"
+            }
+          ],
+          "items": {
+            "enum": [
+              "project_start",
+              "relay_continuity",
+              "practical_transition",
+              "hard_cut"
+            ]
+          }
+        },
+        "boundaries": {
+          "type": "array",
+          "maxItems": 98,
+          "items": {
+            "$ref": "#/$defs/boundary"
+          }
+        },
+        "preferred_hard_reset_selected": {
+          "type": "boolean"
+        },
+        "retimed_source_segments": {
+          "const": false
+        },
+        "dropped_source_segments": {
+          "const": false
+        },
+        "duplicated_source_segments": {
+          "const": false
+        }
+      }
+    },
+    "referencePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relay_picture_tag",
+        "relay_modes",
+        "hard_cut_injects_relay",
+        "product_subject_required"
+      ],
+      "properties": {
+        "relay_picture_tag": {
+          "const": "<Picture 4>"
+        },
+        "relay_modes": {
+          "const": [
+            "relay_continuity",
+            "practical_transition"
+          ]
+        },
+        "hard_cut_injects_relay": {
+          "const": false
+        },
+        "product_subject_required": {
+          "const": false
+        }
+      }
+    },
+    "segmentMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "segment_id",
+        "start_frame",
+        "end_frame_exclusive",
+        "treatment_segment_sha256"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 99
+        },
+        "segment_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "start_frame": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+        },
+        "end_frame_exclusive": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
+        },
+        "treatment_segment_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lane_index",
+        "start_seconds",
+        "duration_seconds",
+        "start_frame",
+        "end_frame_exclusive",
+        "retained_frame_count",
+        "generated_h3_frames",
+        "source_segment_indices",
+        "source_segment_ids",
+        "segments",
+        "incoming_boundary_mode",
+        "outgoing_boundary_mode",
+        "relay_required",
+        "reference_picture_tags",
+        "prompt",
+        "prompt_sha256",
+        "ready"
+      ],
+      "properties": {
+        "lane_index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "start_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 55
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 15
+        },
+        "start_frame": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1320
+        },
+        "end_frame_exclusive": {
+          "type": "integer",
+          "minimum": 120,
+          "maximum": 1440
+        },
+        "retained_frame_count": {
+          "type": "integer",
+          "minimum": 120,
+          "maximum": 360
+        },
+        "generated_h3_frames": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_segment_indices": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 99,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          },
+          "uniqueItems": true
+        },
+        "source_segment_ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 99,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "uniqueItems": true
+        },
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 99,
+          "items": {
+            "$ref": "#/$defs/segmentMapping"
+          }
+        },
+        "incoming_boundary_mode": {
+          "enum": [
+            "project_start",
+            "relay_continuity",
+            "practical_transition",
+            "hard_cut"
+          ]
+        },
+        "outgoing_boundary_mode": {
+          "$ref": "#/$defs/boundaryMode"
+        },
+        "relay_required": {
+          "type": "boolean"
+        },
+        "reference_picture_tags": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^<Picture [1-9][0-9]*>$"
+          },
+          "uniqueItems": true
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000
+        },
+        "prompt_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "ready": {
+          "const": true
+        }
+      }
+    }
+  }
+}

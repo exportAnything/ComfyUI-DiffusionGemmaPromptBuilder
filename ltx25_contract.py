@@ -195,7 +195,7 @@ _CAMERA_MOTION_MODIFIER_PATTERN = (
     r"controlled|deliberate|deliberately|continuous|cinematic)"
 )
 _NEGATED_CAMERA_EXTRA_MODIFIER_PATTERN = (
-    r"(?:circular|dramatic|sweeping|swirling|dizzying|layered|pronounced)"
+    r"(?:circular|dramatic|sweeping|swirling|dizzying|layered|pronounced|restrained(?:\s*,)?)"
 )
 _NEGATED_CAMERA_ITEM_PATTERN = (
     rf"(?:(?:a|an|the|any)\s+)?"
@@ -226,8 +226,11 @@ _CAMERA_SUPPORT_RE = re.compile(
 _CAMERA_BINDING_TAIL_RE = re.compile(
     rf"\b(?:camera|view|framing|lens|shot)\b"
     rf"(?:\s+(?:is|as\s+it|it|begins?|starts?|continues?|"
+    # Restrict new performance grammar to the bound restrained construction;
+    # equipment actions such as "performs a rotating filter calibration" remain unbound.
+    rf"perform(?:s|ed|ing)?(?=\s+(?:a|an|the)\s+(?:{_CAMERA_MOTION_MODIFIER_PATTERN}\s+)*restrained\b)|"
     rf"then|now|still|never|not|only|do(?:es)?\s+not|do(?:es)?n['’]?t|to|by|a|an|the|"
-    rf"{_CAMERA_MOTION_MODIFIER_PATTERN}))*\s*$",
+    rf"restrained|{_CAMERA_MOTION_MODIFIER_PATTERN}))*\s*$",
     re.IGNORECASE,
 )
 _CAMERA_NOMINAL_PREFIX_RE = re.compile(

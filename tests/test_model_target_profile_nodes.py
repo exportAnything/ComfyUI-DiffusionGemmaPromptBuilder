@@ -74,7 +74,7 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 "negative_prompt_guidance",
             ],
         )
-        self.assertEqual(list(h3["optional"]), ["shot_count_override"])
+        self.assertEqual(list(h3["optional"]), ["prompt_profile", "shot_count_override"])
         override_type, override_config = h3["optional"]["shot_count_override"]
         self.assertEqual(override_type, "INT")
         self.assertEqual(override_config["default"], 0)
@@ -182,6 +182,21 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 negative_prompt_guidance="",
             )
 
+    def test_h3_image_profile_is_fixed_to_visual_ref2img(self) -> None:
+        node = self.nodes.DiffusionGemmaMiniMaxH3ImageTargetProfile
+        self.assertEqual(node.INPUT_TYPES(), {"required": {}})
+        config, payload_json = node().build()
+        payload = json.loads(payload_json)
+        self.assertEqual(config.target_profile, "minimax_h3")
+        self.assertEqual(config.minimax_h3_mode, "ref2img")
+        self.assertEqual(config.audio_mode, "visual_only")
+        self.assertEqual(config.minimax_h3_dialogue_mode, "off")
+        self.assertEqual(config.target_duration_seconds, 0.0)
+        self.assertEqual(config.negative_prompt_mode, "empty")
+        self.assertEqual(payload["minimax_h3_mode"], "ref2img")
+        self.assertEqual(payload["audio_mode"], "visual_only")
+        self.assertEqual(payload["negative_prompt_mode"], "empty")
+
     def test_ideogram_node_has_visual_defaults_and_no_hidden_audio_request(self) -> None:
         config, payload_json = self.nodes.DiffusionGemmaIdeogram4TargetProfile().build(
             aspect_ratio="4:3",
@@ -204,6 +219,7 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
         node_ids = {
             "DiffusionGemmaLTX25TargetProfile",
             "DiffusionGemmaMiniMaxH3TargetProfile",
+            "DiffusionGemmaMiniMaxH3ImageTargetProfile",
             "DiffusionGemmaIdeogram4TargetProfile",
         }
         for node_id in node_ids:

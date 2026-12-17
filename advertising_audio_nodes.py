@@ -170,8 +170,8 @@ def _content_aware_failures(
             and _safe_nonvocal_double_time(analysis)
         ):
             failures.remove("double_time_outside_low_pressure_contract")
-    elif content_mode == "vocal" and not vocal_proxy:
-        if "no_non_silent_vocal_active_proxy_window" not in failures:
+    elif content_mode == "vocal":
+        if not vocal_proxy and "no_non_silent_vocal_active_proxy_window" not in failures:
             failures.append("no_non_silent_vocal_active_proxy_window")
     else:  # pragma: no cover - contract validation constrains this.
         raise ValueError("Unsupported advertisement soundtrack content mode.")

@@ -1,0 +1,21 @@
+<|final_json|>
+{
+  "subject_definitions":
+"<Subject 1>: A young girl with brown hair, a large red bow in her hair, wearing a white top and red overalls, seen in <Picture 1>.\n<Subject 2>: A small white magical bunny with long ears and a red bowtie around its neck, seen in <Picture 2>.\n<Subject 3>: A sun-drenched lush forest with green grass and large trees, transitioning into a red sandy Martian landscape, seen in <Picture 3>.\n<Audio 1>: The approved soundtrack excerpt featuring vocal themes and rhythmic musical events.",
+
+  "summary":
+"[keyframe completion, reference generation, audio reuse] The girl <Subject 1> and bunny <Subject 2> transition from a forest <Subject 3> to a Martian environment, synchronized to the rhythm of <Audio 1>.",
+
+  "retention_analysis":
+"<Subject 1>: fully_preserved - The girl's appearance, red bow, and outfit are maintained from <Picture 1>.\n<Subject 2>: fully_preserved - The white bunny and red bowtie are maintained from <Picture 2>.\n<Subject 3>: attribute_transfer - The forest and Martian environments evolve based on the style established in <Picture 3>.\n<Audio 1>: fully_copy - The soundtrack timing and performance are used for choreography.",
+
+  "detailed_description":
+"2D hand-drawn cel animation, preserve drawn linework, cel shading, stylized proportions, and design continuity across every cut, no live action, photorealism, or 3D CGI.\n[Shot 1] In a sun-drenched lush forest <Subject 3>, <Subject 1> holds <Subject 2> close as she looks up at a copper-colored moon rising in the daylight sky. The air begins to shimmer. The camera performs a slow push-in on the girl's curious face.\n[Shot 2] At 00:07.500 the forest floor <Subject 3> transforms into fine red Martian sands. <Subject 1> picks a glowing flower and tucks it into her dress while <Subject 2> twitches its ears. The camera tracks laterally as the green grass turns to red.\n[Shot 3] At 00:15.500 <Subject 1> and <Subject 2> begin to dance across the gravity-defying Martian terrain. The girl's hands glow with warm fire-like light, illuminating the swirling dust. The camera orbits the pair in a cinematic arc.\n[Shot 4] At 00:24.000 the music reaches a peak as the girl and bunny spin in a synchronized circle under a starry void. The Martian landscape fades back to the familiar forest. The camera remains locked-off in a stable view as they sit side-by-side.",
+
+  "overall_soundscape":
+"Ambient sounds of wind through leaves, the soft rustle of shifting sand, and the magical hum of the glowing bunny's red bowtie.",
+
+  "non_diegetic_music":
+"The approved soundtrack <Audio 1> provides a rhythmic, melodic anime-inspired score that drives the emotional journey."
+}
+||end_final_json|>

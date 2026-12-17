@@ -1,0 +1,75 @@
+{
+	Tools = ordered() {
+		VHSClassic = MacroOperator {
+			Inputs = ordered() {
+				Input1 = InstanceInput {
+					SourceOp = "Blur1",
+					Source = "XBlurSize",
+					Name = "Tape Softness",
+					Default = 0.35,
+				},
+				MainInput1 = InstanceInput {
+					SourceOp = "BrightnessContrast1",
+					Source = "Input",
+				},
+				Input2 = InstanceInput {
+					SourceOp = "BrightnessContrast1",
+					Source = "Contrast",
+					Name = "Tape Contrast",
+					Default = 0.08,
+				},
+				Input3 = InstanceInput {
+					SourceOp = "BrightnessContrast1",
+					Source = "Saturation",
+					Name = "Color Fade",
+					Default = 0.78,
+				},
+				Input4 = InstanceInput {
+					SourceOp = "FilmGrain1",
+					Source = "MasterStrength",
+					Name = "Tape Noise",
+					Default = 0.025,
+				}
+			},
+			Outputs = {
+				MainOutput1 = InstanceOutput {
+					SourceOp = "FilmGrain1",
+					Source = "Output",
+				}
+			},
+			ViewInfo = GroupInfo { Pos = { 0, 0 } },
+			Tools = ordered() {
+				Blur1 = Blur {
+					CtrlWZoom = false,
+					Inputs = {
+						Filter = Input { Value = FuID { "Fast Gaussian" }, },
+						XBlurSize = Input { Value = 0.35, },
+						Input = Input {
+							SourceOp = "BrightnessContrast1",
+							Source = "Output",
+						}
+					},
+					ViewInfo = OperatorInfo { Pos = { 275, 49.5 } },
+				},
+				BrightnessContrast1 = BrightnessContrast {
+					Inputs = {
+						Contrast = Input { Value = 0.08, },
+						Saturation = Input { Value = 0.78, }
+					},
+					ViewInfo = OperatorInfo { Pos = { 165, 49.5 } },
+				},
+				FilmGrain1 = FilmGrain {
+					Inputs = {
+						MasterStrength = Input { Value = 0.025, },
+						Input = Input {
+							SourceOp = "Blur1",
+							Source = "Output",
+						}
+					},
+					ViewInfo = OperatorInfo { Pos = { 385, 49.5 } },
+				}
+			},
+		}
+	},
+	ActiveTool = "VHSClassic"
+}

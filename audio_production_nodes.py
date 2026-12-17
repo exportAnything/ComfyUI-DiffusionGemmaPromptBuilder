@@ -36,7 +36,7 @@ SELECTION_REPORT_SCHEMA = "diffusiongemma.audio_candidate_selection"
 GUIDE_REPORT_SCHEMA = "diffusiongemma.ltx_audio_guide"
 PERFORMANCE_REPORT_SCHEMA = "diffusiongemma.ltx_performance_prompt"
 ANALYSIS_VERSION = 1
-SELECTION_POLICY_REVISION = 4
+SELECTION_POLICY_REVISION = 5
 ANALYSIS_SAMPLE_RATE = 6000
 ANALYSIS_N_FFT = 512
 ANALYSIS_HOP = 128
@@ -73,6 +73,7 @@ PRODUCTION_CONCEPTS = (
 ACE_REFERENCE_MODES = ("Compose new", "Cover reference")
 SOUNDTRACK_SOURCES = ("Generate with ACE-Step", "Upload song")
 AUDIO_SOURCE_POLICIES = ("ace_step", "uploaded_song")
+MUSIC_VOCAL_MODES = ("vocal_hook", "instrumental")
 MAX_UPLOAD_DURATION_SECONDS = 600.0
 MAX_UPLOAD_CHANNELS = 8
 MAX_UPLOAD_SAMPLE_RATE = 192_000
@@ -914,6 +915,13 @@ def _normalize_audio_source_policy(value: Any) -> str:
     return aliases[normalized]
 
 
+def _normalize_music_vocal_mode(value: Any) -> str:
+    mode = str(value).strip().casefold()
+    if mode not in MUSIC_VOCAL_MODES:
+        raise ValueError(f"vocal_mode must be one of {', '.join(MUSIC_VOCAL_MODES)}.")
+    return mode
+
+
 def _candidate_advisories(
     analysis: Mapping[str, Any],
     *,
@@ -980,8 +988,10 @@ def _candidate_failures(
     excerpt_duration_seconds: float,
     minimum_score: float,
     source_policy: str = "ace_step",
+    vocal_mode: str = "vocal_hook",
 ) -> list[str]:
     policy = _normalize_audio_source_policy(source_policy)
+    vocal = _normalize_music_vocal_mode(vocal_mode)
     failures: list[str] = []
     # ACE-Step quantizes duration to a 25 Hz latent clock (40 ms per step).
     # Treat one rounded latent step as equivalent to the requested wall clock;
@@ -1045,7 +1055,7 @@ def _candidate_failures(
         failures.append("global_remote_tonal_jumps")
     if global_tonal_windows >= 4 and float(analysis.get("tonal_transition_stability", 0.0)) < 0.50:
         failures.append("global_tonal_transition_instability")
-    if not bool(excerpt["likely_vocal_active_proxy"]):
+    if vocal == "vocal_hook" and not bool(excerpt["likely_vocal_active_proxy"]):
         failures.append("no_non_silent_vocal_active_proxy_window")
     if float(analysis["production_score"]) < minimum_score:
         failures.append("production_score_below_threshold")
@@ -1156,6 +1166,7 @@ def _compact_director_report(
             "expected_bpm": settings.get("expected_bpm"),
             "excerpt_duration_seconds": settings.get("excerpt_duration_seconds"),
             "minimum_score": settings.get("minimum_score"),
+            "vocal_mode": settings.get("vocal_mode"),
             "empirical_provisional_thresholds": settings.get("empirical_provisional_thresholds", {}),
         },
         "candidate_summaries": [
@@ -1306,6 +1317,18 @@ class DiffusionGemmaAudioCandidateSelector:
                         ),
                     },
                 ),
+                "vocal_mode": (
+                    "STRING",
+                    {
+                        "default": "vocal_hook",
+                        "forceInput": True,
+                        "tooltip": (
+                            "Connect the validated music blueprint's vocal_hook or instrumental mode. "
+                            "Instrumental omits the vocal-presence gate; all other QC gates and "
+                            "the double-time vocal-evidence contract remain active."
+                        ),
+                    },
+                ),
             },
         }
 
@@ -1332,6 +1355,7 @@ class DiffusionGemmaAudioCandidateSelector:
     def check_lazy_status(cls, **kwargs):
         count = max(1, min(4, int(kwargs.get("candidate_count", 2))))
         mode = _normalize_selection_mode(kwargs.get("selection_mode", "auto_select"))
+        _normalize_music_vocal_mode(kwargs.get("vocal_mode", "vocal_hook"))
         if mode == "lock_by_hash":
             lock_hash = str(kwargs.get("locked_waveform_sha256", "") or "").strip().casefold()
             # Let select() emit the explicit fail-closed report before resolving
@@ -1363,12 +1387,14 @@ class DiffusionGemmaAudioCandidateSelector:
         candidate_3=None,
         candidate_4=None,
         source_policy="ace_step",
+        vocal_mode="vocal_hook",
     ):
         count = int(candidate_count)
         if count < 1 or count > 4:
             raise ValueError("candidate_count must be from 1 to 4.")
         mode = _normalize_selection_mode(selection_mode)
         policy = _normalize_audio_source_policy(source_policy)
+        vocal = _normalize_music_vocal_mode(vocal_mode)
         expected = float(expected_bpm)
         excerpt_duration = float(excerpt_duration_seconds)
         threshold = float(minimum_score)
@@ -1392,6 +1418,7 @@ class DiffusionGemmaAudioCandidateSelector:
                 "excerpt_duration_seconds": excerpt_duration,
                 "minimum_score": threshold,
                 "source_policy": policy,
+                "vocal_mode": vocal,
                 "locked_start_seconds": locked_start,
                 "empirical_provisional_thresholds": {
                     "maximum_selected_excerpt_onsets_per_second": 4.7,
@@ -1474,6 +1501,7 @@ class DiffusionGemmaAudioCandidateSelector:
                     excerpt_duration_seconds=excerpt_duration,
                     minimum_score=threshold,
                     source_policy=policy,
+                    vocal_mode=vocal,
                 )
                 entry = {
                     "index": index,

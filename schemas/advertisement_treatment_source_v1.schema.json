@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "diffusiongemma.advertisement_treatment_source@1",
+  "title": "DiffusionGemma Advertisement Supplied Treatment Source",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "version",
+    "authority",
+    "raw_prompt",
+    "raw_prompt_chars",
+    "raw_prompt_sha256",
+    "source_contract_sha256",
+    "binding",
+    "candidates",
+    "format",
+    "timeline",
+    "copy",
+    "avoid",
+    "music",
+    "frame_quantization",
+    "ready"
+  ],
+  "properties": {
+    "schema": { "const": "diffusiongemma.advertisement_treatment_source" },
+    "version": { "const": 1 },
+    "authority": { "const": "supplied_raw_prompt" },
+    "raw_prompt": { "type": "string", "minLength": 1, "maxLength": 20000 },
+    "raw_prompt_chars": { "type": "integer", "minimum": 1, "maximum": 20000 },
+    "raw_prompt_sha256": { "$ref": "#/$defs/sha256" },
+    "source_contract_sha256": { "$ref": "#/$defs/sha256" },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_downstream_field", "required_value", "policy"],
+      "properties": {
+        "required_downstream_field": { "const": "source_raw_prompt_sha256" },
+        "required_value": { "$ref": "#/$defs/sha256" },
+        "policy": { "const": "exact_match" }
+      }
+    },
+    "candidates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["brand", "campaign"],
+      "properties": {
+        "brand": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/candidate" }
+        },
+        "campaign": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/candidate" }
+        }
+      }
+    },
+    "format": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duration_seconds",
+        "duration_source_text",
+        "duration_source_kind",
+        "duration_source_line",
+        "aspect_ratio",
+        "aspect_source_text",
+        "aspect_source_kind",
+        "aspect_source_line",
+        "fps",
+        "fps_source_text",
+        "fps_source_kind",
+        "fps_source_line",
+        "total_frames"
+      ],
+      "properties": {
+        "duration_seconds": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "maximum": 60
+        },
+        "duration_source_text": {
+          "type": ["string", "null"],
+          "maxLength": 40
+        },
+        "duration_source_kind": {
+          "enum": ["authored_duration", "authored_timeline_extent", "not_explicit"]
+        },
+        "duration_source_line": { "$ref": "#/$defs/nullableLine" },
+        "aspect_ratio": {
+          "type": ["string", "null"],
+          "pattern": "^[1-9][0-9]?:[1-9][0-9]?$"
+        },
+        "aspect_source_text": {
+          "type": ["string", "null"],
+          "maxLength": 20
+        },
+        "aspect_source_kind": {
+          "enum": ["authored_aspect_ratio", "not_explicit"]
+        },
+        "aspect_source_line": { "$ref": "#/$defs/nullableLine" },
+        "fps": { "const": 24 },
+        "fps_source_text": {
+          "type": ["string", "null"],
+          "maxLength": 20
+        },
+        "fps_source_kind": {
+          "enum": ["authored_frame_rate", "advertisement_workflow_default"]
+        },
+        "fps_source_line": { "$ref": "#/$defs/nullableLine" },
+        "total_frames": { "type": ["integer", "null"], "minimum": 1, "maximum": 1440 }
+      }
+    },
+    "timeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "section_count",
+        "source_contiguous",
+        "frame_contiguous",
+        "coverage_start_seconds",
+        "coverage_end_seconds",
+        "sections"
+      ],
+      "properties": {
+        "mode": { "enum": ["authored_timed_sections", "director_authored_required"] },
+        "section_count": { "type": "integer", "minimum": 0, "maximum": 512 },
+        "source_contiguous": { "type": ["boolean", "null"] },
+        "frame_contiguous": { "type": ["boolean", "null"] },
+        "coverage_start_seconds": { "type": ["number", "null"], "minimum": 0, "maximum": 60 },
+        "coverage_end_seconds": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 60 },
+        "sections": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "$ref": "#/$defs/section" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "const": "authored_timed_sections" } } },
+          "then": {
+            "properties": {
+              "section_count": { "minimum": 1 },
+              "source_contiguous": { "const": true },
+              "frame_contiguous": { "const": true },
+              "coverage_start_seconds": { "type": "number", "const": 0 },
+              "coverage_end_seconds": { "type": "number", "exclusiveMinimum": 0 },
+              "sections": { "minItems": 1 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "director_authored_required" } } },
+          "then": {
+            "properties": {
+              "section_count": { "const": 0 },
+              "source_contiguous": { "type": "null" },
+              "frame_contiguous": { "type": "null" },
+              "coverage_start_seconds": { "type": "null" },
+              "coverage_end_seconds": { "type": "null" },
+              "sections": { "maxItems": 0 }
+            }
+          }
+        }
+      ]
+    },
+    "copy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["authority", "cue_count", "cues"],
+      "properties": {
+        "authority": { "const": "source_exact_no_rewrite" },
+        "cue_count": { "type": "integer", "minimum": 0, "maximum": 2048 },
+        "cues": {
+          "type": "array",
+          "maxItems": 2048,
+          "items": { "$ref": "#/$defs/copyCue" }
+        }
+      }
+    },
+    "avoid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["present", "raw_text", "source_line_start", "source_line_end", "directives"],
+      "properties": {
+        "present": { "type": "boolean" },
+        "raw_text": { "type": "string", "maxLength": 50000 },
+        "source_line_start": { "$ref": "#/$defs/nullableLine" },
+        "source_line_end": { "$ref": "#/$defs/nullableLine" },
+        "directives": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+        }
+      }
+    },
+    "music": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "present",
+        "raw_text",
+        "source_line_start",
+        "source_line_end",
+        "bpm_candidates",
+        "timing_cues"
+      ],
+      "properties": {
+        "present": { "type": "boolean" },
+        "raw_text": { "type": "string", "maxLength": 100000 },
+        "source_line_start": { "$ref": "#/$defs/nullableLine" },
+        "source_line_end": { "$ref": "#/$defs/nullableLine" },
+        "bpm_candidates": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "source_text", "source_line"],
+            "properties": {
+              "value": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+              "source_text": { "type": "string", "minLength": 1, "maxLength": 60 },
+              "source_line": { "$ref": "#/$defs/line" }
+            }
+          }
+        },
+        "timing_cues": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_time_text", "source_text", "source_line"],
+            "properties": {
+              "source_time_text": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "source_text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "source_line": { "$ref": "#/$defs/line" }
+            }
+          }
+        }
+      }
+    },
+    "frame_quantization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fps",
+        "policy",
+        "boundary_semantics",
+        "source_values_preserved",
+        "boundary_count",
+        "boundaries",
+        "hold_cue_count",
+        "hold_cues",
+        "maximum_absolute_boundary_error_seconds"
+      ],
+      "properties": {
+        "fps": { "const": 24 },
+        "policy": { "const": "nearest_frame_half_up" },
+        "boundary_semantics": { "const": "start_inclusive_end_exclusive" },
+        "source_values_preserved": { "const": true },
+        "boundary_count": { "type": "integer", "minimum": 0, "maximum": 1024 },
+        "boundaries": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": { "$ref": "#/$defs/boundary" }
+        },
+        "hold_cue_count": { "type": "integer", "minimum": 0, "maximum": 512 },
+        "hold_cues": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "$ref": "#/$defs/holdCue" }
+        },
+        "maximum_absolute_boundary_error_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.5
+        }
+      }
+    },
+    "ready": { "const": true }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "line": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+    "nullableLine": {
+      "anyOf": [
+        { "$ref": "#/$defs/line" },
+        { "type": "null" }
+      ]
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "value", "source_kind", "source_line", "source_text"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "source_kind": {
+          "enum": [
+            "theme_brand_candidate",
+            "theme_campaign_candidate",
+            "explicit_label",
+            "branded_product_phrase"
+          ]
+        },
+        "source_line": { "$ref": "#/$defs/line" },
+        "source_text": { "type": "string", "minLength": 1, "maxLength": 4000 }
+      }
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "segment_id",
+        "title",
+        "source_header",
+        "source_start_text",
+        "source_end_text",
+        "start_seconds",
+        "end_seconds",
+        "start_frame",
+        "end_frame_exclusive",
+        "duration_frames",
+        "source_prompt",
+        "source_body",
+        "source_line_start",
+        "source_line_end",
+        "source_char_start",
+        "source_char_end_exclusive"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1, "maximum": 512 },
+        "segment_id": { "type": "string", "pattern": "^section_[0-9]{2,3}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "source_header": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "source_start_text": { "type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$" },
+        "source_end_text": { "type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$" },
+        "start_seconds": { "type": "number", "minimum": 0, "maximum": 60 },
+        "end_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 60 },
+        "start_frame": { "type": "integer", "minimum": 0, "maximum": 1440 },
+        "end_frame_exclusive": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "duration_frames": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "source_prompt": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "source_body": { "type": "string", "maxLength": 20000 },
+        "source_line_start": { "$ref": "#/$defs/line" },
+        "source_line_end": { "$ref": "#/$defs/line" },
+        "source_char_start": { "type": "integer", "minimum": 0, "maximum": 20000 },
+        "source_char_end_exclusive": { "type": "integer", "minimum": 1, "maximum": 20000 }
+      }
+    },
+    "copyCue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "cue_id",
+        "text",
+        "source_text",
+        "source_kind",
+        "language_candidate",
+        "source_line",
+        "source_section_id",
+        "start_frame",
+        "end_frame_exclusive",
+        "instruction_source_text",
+        "source_context"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "cue_id": { "type": "string", "pattern": "^copy_[0-9]{2,4}$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "source_text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "source_kind": { "enum": ["quoted", "standalone"] },
+        "language_candidate": { "enum": ["ja", "und"] },
+        "source_line": { "$ref": "#/$defs/line" },
+        "source_section_id": {
+          "type": ["string", "null"],
+          "pattern": "^section_[0-9]{2,3}$"
+        },
+        "start_frame": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 },
+        "end_frame_exclusive": { "type": ["integer", "null"], "minimum": 1, "maximum": 1440 },
+        "instruction_source_text": { "type": "string", "maxLength": 2000 },
+        "source_context": { "type": "string", "minLength": 1, "maxLength": 4000 }
+      }
+    },
+    "boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "source_seconds_text",
+        "source_seconds",
+        "snapped_frame",
+        "snapped_seconds",
+        "quantization_delta_seconds"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "source_seconds_text": { "type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$" },
+        "source_seconds": { "type": "number", "minimum": 0, "maximum": 60 },
+        "snapped_frame": { "type": "integer", "minimum": 0, "maximum": 1440 },
+        "snapped_seconds": { "type": "number", "minimum": 0, "maximum": 60.5 },
+        "quantization_delta_seconds": { "type": "number", "minimum": -0.5, "maximum": 0.5 }
+      }
+    },
+    "holdCue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "hold_id",
+        "source_text",
+        "source_duration_text",
+        "source_duration_seconds",
+        "snapped_frame_count",
+        "snapped_duration_seconds",
+        "quantization_delta_seconds",
+        "source_line",
+        "source_section_id",
+        "start_frame",
+        "end_frame_exclusive"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1, "maximum": 512 },
+        "hold_id": { "type": "string", "pattern": "^hold_[0-9]{2,3}$" },
+        "source_text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "source_duration_text": { "type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$" },
+        "source_duration_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 60 },
+        "snapped_frame_count": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "snapped_duration_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 60.5 },
+        "quantization_delta_seconds": { "type": "number", "minimum": -0.5, "maximum": 0.5 },
+        "source_line": { "$ref": "#/$defs/line" },
+        "source_section_id": {
+          "type": ["string", "null"],
+          "pattern": "^section_[0-9]{2,3}$"
+        },
+        "start_frame": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 },
+        "end_frame_exclusive": { "type": ["integer", "null"], "minimum": 1, "maximum": 1440 }
+      }
+    }
+  }
+}

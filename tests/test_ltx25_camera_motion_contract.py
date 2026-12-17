@@ -615,6 +615,99 @@ class Ltx25CameraMotionContractTests(unittest.TestCase):
                 self.assertIn(family, {match["family"] for match in matches})
                 self.assertNotIn("ltx_camera_state_missing", report["reasons"])
 
+    def test_replayed_eight_second_rooftop_candidate_has_one_forward_camera_move(self) -> None:
+        prompt = (
+            "A medium wide shot frames an adult female guitarist with shoulder-length dark wavy hair, "
+            "wearing a black leather jacket over an ivory top and dark jeans, standing on a rooftop "
+            "during a warm sunset. The first frame captures her from a front-facing angle, holding a "
+            "red electric guitar with both hands against a backdrop of a city skyline and rooftop "
+            "railings under golden-hour lighting. The camera performs a restrained, smooth push "
+            "forward toward her as she begins a performance. She starts a relaxed rhythmic strum on "
+            "the strings, shifting her weight slightly to the steady groove. As the music progresses, "
+            "she turns her gaze to look toward the distant skyline with a contemplative expression, "
+            "settling into a held final pose as the movement completes. The warm sunset light creates "
+            "soft shadows and gentle bokeh on the distant city buildings. The sound is a melodic, "
+            "guitar-led late-1990s style alternative pop track with a steady moderate groove and a "
+            "clear instrumental hook, with no vocals or speech present."
+        )
+        metadata = self._conditioned_metadata("image_to_video")
+        mode_report = self.contract.resolve_ltx25_generation_mode("image_to_video", metadata, 1)
+        report = self.contract.validate_ltx25_prompt(
+            prompt, mode_report, metadata, 8.0, "off", "stable"
+        )
+
+        self.assertTrue(report["ready"], report["reasons"])
+        observed = report["complexity"]["observed"]
+        self.assertEqual(observed["estimated_shots"], 1)
+        self.assertEqual(observed["cut_count"], 0)
+        self.assertEqual(observed["camera_motion_phase_count"], 1)
+        matches = observed["camera_motion_matches"]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["family"], "dolly")
+        self.assertEqual(matches[0]["direction"], "forward")
+        self.assertEqual(matches[0]["shot_index"], 1)
+        start, end = matches[0]["span"]
+        self.assertEqual(prompt[start:end], "push")
+
+    def test_restrained_performance_binds_only_to_an_explicit_camera_subject(self) -> None:
+        for verb in ("perform", "performs", "performed", "performing"):
+            with self.subTest(verb=verb):
+                prompt = (
+                    "A medium shot at eye level frames the performer. "
+                    f"The camera {verb} a restrained, smooth push forward toward her."
+                )
+                report = self.contract.analyze_ltx25_prompt_complexity(
+                    prompt, "image_to_video", 8.0
+                )
+                matches = report["observed"]["camera_motion_matches"]
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0]["family"], "dolly")
+                self.assertEqual(matches[0]["direction"], "forward")
+
+        unbound_actions = (
+            "The guitarist performs a restrained, smooth push forward toward her partner",
+            "The camera frames the guitarist as she performs a restrained, smooth push forward",
+            "A restrained, smooth push forward begins the performance",
+            "A restrained smooth push forward begins the performance",
+        )
+        for action in unbound_actions:
+            with self.subTest(action=action):
+                report = self.contract.analyze_ltx25_prompt_complexity(
+                    f"A medium shot at eye level frames the performer. {action}.",
+                    "image_to_video", 8.0
+                )
+                self.assertEqual(report["observed"]["camera_motion_matches"], [])
+                self.assertIn("ltx_camera_state_missing", report["reasons"])
+
+    def test_negated_restrained_camera_performance_remains_inactive(self) -> None:
+        actions = (
+            "The camera does not perform a restrained, smooth push forward",
+            "The camera never performs a restrained, smooth push forward",
+            "The shot proceeds without the camera performing a restrained, smooth push forward",
+        )
+        for action in actions:
+            with self.subTest(action=action):
+                report = self.contract.analyze_ltx25_prompt_complexity(
+                    f"A medium shot at eye level frames the performer. {action}.",
+                    "image_to_video", 8.0
+                )
+                self.assertEqual(report["observed"]["camera_motion_matches"], [])
+                self.assertEqual(report["observed"]["negated_camera_move_count"], 1)
+                self.assertIn("ltx_camera_state_missing", report["reasons"])
+
+    def test_restrained_performance_does_not_hide_a_camera_direction_reversal(self) -> None:
+        prompt = (
+            "A medium shot at eye level frames the performer. The camera performs a restrained, "
+            "smooth push forward toward her, then pulls back from her."
+        )
+        metadata = self._conditioned_metadata("image_to_video")
+        mode_report = self.contract.resolve_ltx25_generation_mode("image_to_video", metadata, 1)
+        report = self.contract.validate_ltx25_prompt(
+            prompt, mode_report, metadata, 8.0, "off", "stable"
+        )
+        self.assertFalse(report["ready"])
+        self.assertIn("ltx_stable_camera_compound_or_reversal", report["reasons"])
+
     def test_not_only_coordination_keeps_both_camera_moves_positive(self) -> None:
         prompt = (
             "A medium shot at eye level shows the subject while the camera is not only panning "
