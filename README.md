@@ -4,13 +4,13 @@
 
 # ComfyUI DiffusionGemma Prompt Builder
 
-DiffusionGemma Director provides a stable five-node prompt-authoring core for ComfyUI: choose one model-specific Target Profile node between Context Hub and the shared Director/validation path. Four stable Director companion nodes, two optional reference-preparation nodes, eleven audio/music-video production controls, and six production-planning controls extend that core. The package also exports two experimental SplatStage motion-planning nodes. A separate thirty-seven-node Advertisement surface adds typed campaign, reference, soundtrack, shared settings, transport repair, planning, automatic art direction, relay, finishing, QA, and supplied-treatment contracts without changing the established workflows. DiffusionGemma writes and validates prompts or blueprints; it is not the downstream image or video sampler.
+DiffusionGemma Director provides a five-node prompt-authoring core for ComfyUI: choose one model-specific Target Profile node between Context Hub and the shared Director/validation path. Director companions, reference preparation, audio and music-video production, planning, Film Director/Video Studio workflows, and experimental SplatStage motion planning extend that core. A separate thirty-seven-node Advertisement surface adds typed campaign, reference, soundtrack, shared settings, transport repair, planning, automatic art direction, relay, finishing, QA, and supplied-treatment contracts. DiffusionGemma writes and validates prompts or blueprints; it is not the downstream image or video sampler.
 
 The primary stable workflow is the working LTX 2.3 character motion-transfer graph in `examples/07_ltx23_character_motion_transfer.json`. Additional Director examples cover native MiniMax H3 T2VA and Ref2VA paths; the separate H3 Image profile writes ordered image-edit prompts. The accumulated synchronized music-video production graph is preserved in `examples/15_minimax_h3_ref2va_music_video_v6.json`; replace its two saved `LoadImage` choices with your own primary identity image and same-person contact sheet before running it. Advertisement work is additive and isolated: it does not migrate, overwrite, or silently change that known-good V6 graph.
 
 ## Exported Nodes
 
-Seventy-two nodes are registered in ComfyUI: the established thirty-five-node Director/music-video surface and the separate thirty-seven-node Advertisement surface. Stable, compatibility, optional, experimental, and Advertisement responsibilities remain intentionally distinct.
+Eighty-seven node types are registered in ComfyUI: fifty Director, media, production, Video Studio, and experimental nodes, plus the separate thirty-seven-node Advertisement surface. Stable, compatibility, optional, experimental, and Advertisement responsibilities remain intentionally distinct.
 
 ### Stable Director Assistant
 
@@ -283,7 +283,7 @@ The splitter appends `minimax_h3_prompt` after its existing outputs so saved LTX
 
 ## MiniMax H3 T2VA Prompt Profile
 
-`DiffusionGemmaMiniMaxH3TargetProfile` requires `generation_mode` and `ref2va_task`. Choose `ref2va_task=standard`, `character_swap`, `face_swap`, or `custom`; this field applies only to Ref2VA. `transfer_scope` is an optional text input for custom Ref2VA transfers. The new task widget is appended to preserve older saved widget positions; re-save a loaded graph once to persist its default or chosen value.
+`DiffusionGemmaMiniMaxH3TargetProfile` requires `generation_mode` and `ref2va_task`. Choose `ref2va_task=standard`, `character_swap`, `face_swap`, or `custom`; this field applies only to Ref2VA. `transfer_scope` is an optional text input for custom Ref2VA transfers. The frontend automatically migrates older saved graphs that contain the legacy twelve-value layout: it inserts `ref2va_task=standard` and preserves the prior `shot_count_override` value in its new slot. Save the graph to persist the migrated layout.
 
 With `generation_mode=t2va`, the MiniMax H3 target turns a normal creative brief into H3's canonical text-to-video/audio representation. T2VA does not invent keyframe or full-reference labels when Director has not been given explicit reference roles. Its output preserves section breaks and uses exactly these three fields in order:
 
@@ -345,7 +345,7 @@ See [`examples/09_minimax_h3_t2va_director.json`](examples/09_minimax_h3_t2va_di
 
 ## MiniMax H3 Image ref2img Prompt Profile
 
-`DiffusionGemmaMiniMaxH3ImageTargetProfile` requires `image_task` (`edit` or `text_to_image`), `edit_type` (a named edit strategy or `custom`), and the `transfer_scope` text field, which is blank by default. These controls are appended so older saved widget positions remain aligned; re-save a loaded graph once to persist their defaults or chosen values. Use it for image editing and multi-image transfer. Connect the **Context Hub IMAGE batch** in the same order as the image inputs on ComfyUI's native **MiniMax H3 Image** node: `<Picture 1>` is the image being edited, and each later image is an ordered reference. H3 Image accepts up to 16 references. Keep these image inputs aligned when connecting a batch to the Director and the individual `image_1`, `image_2`, and later sockets on the native H3 Image conditioning node.
+`DiffusionGemmaMiniMaxH3ImageTargetProfile` is new in this branch. It requires `image_task` (`edit` or `text_to_image`), `edit_type` (a named edit strategy or `custom`), and the `transfer_scope` text field, which is blank by default. Use it for image editing and multi-image transfer. Connect the **Context Hub IMAGE batch** in the same order as the image inputs on ComfyUI's native **MiniMax H3 Image** node: `<Picture 1>` is the image being edited, and each later image is an ordered reference. H3 Image accepts up to 16 references. Keep these image inputs aligned when connecting a batch to the Director and the individual `image_1`, `image_2`, and later sockets on the native H3 Image conditioning node.
 
 The profile is fixed to `ref2img`, visual-only output, and no separate negative prompt. Director inspects the attached images and writes one English paragraph describing the finished image. It names every image with its exact `<Picture N>` tag, assigns a role to each reference, states the requested changes, and protects the base image's identity and unrequested content. It does not write shot timelines or audio fields.
 
