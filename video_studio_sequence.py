@@ -38,7 +38,7 @@ else:
     from production_planning_nodes import _section_map, _render_sections, _rebase_embedded_timestamps, _validate_source_timestamps
 
 
-CATEGORY = "prompt/diffusiongemma/video_studio"
+CATEGORY = "prompt/diffusiongemma/video-studio"
 VERSION = 1
 
 

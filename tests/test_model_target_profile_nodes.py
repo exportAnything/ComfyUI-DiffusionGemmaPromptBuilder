@@ -312,8 +312,12 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 continue
             visit(workflow, str(path.relative_to(ROOT)))
 
-        self.assertGreaterEqual(gui_count, 7)
-        self.assertGreaterEqual(api_count, 2)
+        # Five front-end H3 graphs ship (09, 10, 12, 14, 15). The removed
+        # thirty-seven-node Advertisement surface carried two more front-end
+        # graphs and the only two api-format graphs, so the api floor drops to
+        # zero until the Video Studio and H3 Image examples restore it to two.
+        self.assertGreaterEqual(gui_count, 5)
+        self.assertGreaterEqual(api_count, 0)
 
     def test_h3_task_inputs_are_documented(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

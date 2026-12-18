@@ -12,17 +12,38 @@ import time
 import numpy as np
 from PIL import Image, ImageOps
 import torch
+import torch.nn.functional as torch_functional
 
 from . import nodes as director
 from . import production_planning_nodes as planning
 from . import video_studio_audio as audio_tools
 from . import video_studio_sequence as sequence
-from .advertising_contract_nodes import _director_canvas
 
 
-CATEGORY = "prompt/diffusiongemma/video_studio"
+CATEGORY = "prompt/diffusiongemma/video-studio"
 VERSION = 1
 CHAPTER_FRAMES = 32 * 24
+
+
+def _director_canvas(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
+    """Fit one reference frame inside the director canvas without cropping."""
+    source_height = int(image.shape[1])
+    source_width = int(image.shape[2])
+    scale = min(width / float(source_width), height / float(source_height))
+    target_width = max(1, min(width, int(round(source_width * scale))))
+    target_height = max(1, min(height, int(round(source_height * scale))))
+    resized = torch_functional.interpolate(
+        image.permute(0, 3, 1, 2),
+        size=(target_height, target_width),
+        mode="bilinear",
+        align_corners=False,
+        antialias=True,
+    ).permute(0, 2, 3, 1)
+    canvas = torch.full((1, height, width, 3), 0.5, dtype=torch.float32)
+    left = (width - target_width) // 2
+    top = (height - target_height) // 2
+    canvas[:, top : top + target_height, left : left + target_width, :] = resized
+    return canvas.contiguous()
 
 
 def _project(value):
