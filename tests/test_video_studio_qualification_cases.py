@@ -112,7 +112,7 @@ class QualificationCaseTests(unittest.TestCase):
         decoder = types.SimpleNamespace(iter_decode_frames=lambda *args, **kwargs: None,
             first_stage_model=types.SimpleNamespace(decoder_runner=types.SimpleNamespace(model_path=provenance["decoder_engine"]["path"])))
 
-        def plate(latent, decoder, path, tail_path, keep, width, height, timings):
+        def plate(latent, decoder, path, tail_path, keep, width, height, timings, _progress=None):
             path.write_bytes(f"plate:{latent}".encode())
             tail_path.write_bytes(f"tail:{latent}".encode())
             return {"width": width, "height": height, "frame_count": keep, "fps": [24, 1]}

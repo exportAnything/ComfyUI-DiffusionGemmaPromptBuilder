@@ -6,10 +6,12 @@ from contextlib import contextmanager
 import ast
 import copy
 import hashlib
+import importlib.util
 import json
 import math
 import os
 import re
+import sys
 from pathlib import Path
 from fractions import Fraction
 import time
@@ -38,6 +40,55 @@ else:
 
 CATEGORY = "prompt/diffusiongemma/video_studio"
 VERSION = 1
+
+
+def _resolve_comfy_core_nodes(imported_module):
+    """Resolve ComfyUI's loader classes when this custom node shadows `nodes`.
+
+    ComfyUI normally imports its top-level ``nodes`` module before custom
+    nodes. Unit discovery can import this package first, however, and then the
+    same bare name resolves to this package's prompt-builder ``nodes.py``.
+    Reuse the already loaded host module in ComfyUI; only load the host file
+    explicitly when the imported module came from elsewhere.
+    """
+    folder_paths_path = getattr(folder_paths, "__file__", None)
+    if not isinstance(folder_paths_path, str) or not folder_paths_path:
+        return imported_module
+    host_nodes_path = Path(folder_paths_path).resolve().parent / "nodes.py"
+    try:
+        imported_path = Path(imported_module.__file__).resolve()
+    except (AttributeError, OSError, TypeError):
+        imported_path = None
+    if imported_path == host_nodes_path or not host_nodes_path.is_file():
+        return imported_module
+
+    cached = sys.modules.get("_diffusiongemma_comfy_core_nodes")
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location("nodes", host_nodes_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load ComfyUI core nodes from {host_nodes_path}")
+    host_module = importlib.util.module_from_spec(spec)
+    previous_nodes = sys.modules.get("nodes")
+    sys.modules["nodes"] = host_module
+    try:
+        spec.loader.exec_module(host_module)
+    finally:
+        if previous_nodes is None:
+            sys.modules.pop("nodes", None)
+        else:
+            sys.modules["nodes"] = previous_nodes
+    execution_module = sys.modules.get("execution")
+    if execution_module is not None and getattr(execution_module, "nodes", None) is previous_nodes:
+        # If discovery imported Comfy's validator before loading core nodes,
+        # make its registry point at the same real host module as this Studio.
+        execution_module.nodes = host_module
+    sys.modules["_diffusiongemma_comfy_core_nodes"] = host_module
+    return host_module
+
+
+core_nodes = _resolve_comfy_core_nodes(core_nodes)
+
 # ResolutionSelector at 2 MP, rounded to H3's 32-pixel grid.
 GENERATION_SIZES = {
     "16:9": (1920, 1088),

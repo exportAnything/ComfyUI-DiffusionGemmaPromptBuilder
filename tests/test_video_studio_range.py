@@ -18,6 +18,7 @@ import video_studio_range as ranges
 import execution
 
 sequence = ranges.sequence
+execution.nodes = sequence.core_nodes
 
 
 class RangeRenderTests(unittest.TestCase):

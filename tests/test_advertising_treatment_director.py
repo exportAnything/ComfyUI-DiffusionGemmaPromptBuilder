@@ -14,26 +14,25 @@ import advertising_treatment_director_nodes as director
 from advertising_treatment_nodes import build_advertisement_treatment_source_contract
 
 
-SOLVERA_PROMPT = Path(r"C:\Users\danrh\Desktop\cute_is_bold_commercial_prompt.txt")
-
-
 def _source() -> dict:
-    if SOLVERA_PROMPT.is_file():
-        raw = SOLVERA_PROMPT.read_text(encoding="utf-8")
-    else:
-        raw = """Create a 15-second vertical 9:16 advertisement at 24 fps.
+    raw = """Brand: SOLV\u00c9RA
+Campaign: KAWAII IS POWER
+
+Create a 15-second vertical 9:16 advertisement at 24 fps.
 
 0-7.5s - Arrival
-An anime fashion heroine strides through a graphic pink city. Text slams in: “CUTE IS BOLD”.
+An anime fashion heroine strides through a graphic pink city. Text slams in: \"CUTE IS BOLD\". Add \"BE BOLD\", \"OWN YOUR STYLE\", \"KAWAII IS POWER\", and \"MOVE WITH CONFIDENCE\".
 
 7.5-15s - Finale
-Hard cut to white, then the heroine lands in a blue campaign world. Show “SOLVÉRA”. Hold the final frame for 0.2s.
+Hard cut to white, then the heroine lands in a blue campaign world. Show \"SOLV\u00c9RA\", \"FEARLESSLY YOU\", \"CUTE IS POWER\", and \"OUT NOW\". Repeat \"CUTE IS BOLD\" as a separately timed source cue. Hold the final frame for 0.2s.
 
 MUSIC:
 150 BPM punchy electro-pop instrumental.
+
+AVOID:
+Unlicensed dialogue and invented lyrics.
 """
     return build_advertisement_treatment_source_contract(raw)
-
 
 def _candidate(source: dict) -> dict:
     sections = source["timeline"]["sections"]
@@ -264,6 +263,16 @@ class TreatmentDirectorTests(unittest.TestCase):
             or not candidate["segments"][0]["copy_cues"]
         )
 
+    def test_empty_negative_prompt_is_a_schema_error(self) -> None:
+        source = _source()
+        candidate = _candidate(source)
+        candidate["negative_prompt"] = ""
+        errors = director.treatment_errors(candidate, source)
+        self.assertTrue(
+            any("negative_prompt" in error and "non-empty" in error for error in errors),
+            errors,
+        )
+
     def test_director_host_binds_hashes_and_compiles_without_a_second_model_call(self) -> None:
         source = _source()
         candidate = _candidate(source)
@@ -302,7 +311,9 @@ class TreatmentDirectorTests(unittest.TestCase):
                 name: color.casefold()
                 for name, color in unbound["finishing"]["palette"].items()
             }
-            unbound["negative_prompt"] = ""
+            # Keep the candidate schema-valid while testing host binding of the
+            # source hashes and authored authorities.
+            unbound["negative_prompt"] = "rewritten negative prompt"
             return json.dumps(unbound, ensure_ascii=False)
 
         prior_run_backend = director._run_treatment_backend

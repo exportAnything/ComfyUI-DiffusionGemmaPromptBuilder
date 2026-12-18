@@ -20,6 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import video_studio_sequence as studio
 import execution
 
+# The production host imports core ``nodes`` before custom nodes. Mirror that
+# binding in unittest discovery, where this package's own nodes.py can have
+# already claimed the top-level module name.
+execution.nodes = studio.core_nodes
+
 
 class SequenceTests(unittest.TestCase):
     def setUp(self):
