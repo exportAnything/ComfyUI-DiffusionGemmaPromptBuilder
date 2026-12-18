@@ -273,6 +273,12 @@ class DirectorCacheTests(unittest.TestCase):
             sys.modules.update(saved_modules)
 
         self.addCleanup(restore_modules)
+        # The swap below drops comfy.cli_args with everything else, and that
+        # module carries the --cpu decision a headless host import needs when
+        # torch has no CUDA build, so the host is told again before it loads.
+        from comfy_test_stubs import configure_comfy_host_device
+
+        configure_comfy_host_device()
         import nodes as comfy_nodes
         from comfy_execution.caching import CacheKeySetInputSignature, LRUCache
         from comfy_execution.graph import DynamicPrompt
