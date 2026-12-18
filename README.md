@@ -283,6 +283,8 @@ The splitter appends `minimax_h3_prompt` after its existing outputs so saved LTX
 
 ## MiniMax H3 T2VA Prompt Profile
 
+`DiffusionGemmaMiniMaxH3TargetProfile` requires `generation_mode` and `ref2va_task`. Choose `ref2va_task=standard`, `character_swap`, `face_swap`, or `custom`; this field applies only to Ref2VA. `transfer_scope` is an optional text input for custom Ref2VA transfers. The new task widget is appended to preserve older saved widget positions; re-save a loaded graph once to persist its default or chosen value.
+
 With `generation_mode=t2va`, the MiniMax H3 target turns a normal creative brief into H3's canonical text-to-video/audio representation. T2VA does not invent keyframe or full-reference labels when Director has not been given explicit reference roles. Its output preserves section breaks and uses exactly these three fields in order:
 
 ```text
@@ -343,7 +345,7 @@ See [`examples/09_minimax_h3_t2va_director.json`](examples/09_minimax_h3_t2va_di
 
 ## MiniMax H3 Image ref2img Prompt Profile
 
-Use `DiffusionGemmaMiniMaxH3ImageTargetProfile` for image editing and multi-image transfer. Connect the **Context Hub IMAGE batch** in the same order as the image inputs on ComfyUI's native **MiniMax H3 Image** node: `<Picture 1>` is the image being edited, and each later image is an ordered reference. H3 Image accepts up to 16 references. Keep these image inputs aligned when connecting a batch to the Director and the individual `image_1`, `image_2`, and later sockets on the native H3 Image conditioning node.
+`DiffusionGemmaMiniMaxH3ImageTargetProfile` requires `image_task` (`edit` or `text_to_image`), `edit_type` (a named edit strategy or `custom`), and the `transfer_scope` text field, which is blank by default. These controls are appended so older saved widget positions remain aligned; re-save a loaded graph once to persist their defaults or chosen values. Use it for image editing and multi-image transfer. Connect the **Context Hub IMAGE batch** in the same order as the image inputs on ComfyUI's native **MiniMax H3 Image** node: `<Picture 1>` is the image being edited, and each later image is an ordered reference. H3 Image accepts up to 16 references. Keep these image inputs aligned when connecting a batch to the Director and the individual `image_1`, `image_2`, and later sockets on the native H3 Image conditioning node.
 
 The profile is fixed to `ref2img`, visual-only output, and no separate negative prompt. Director inspects the attached images and writes one English paragraph describing the finished image. It names every image with its exact `<Picture N>` tag, assigns a role to each reference, states the requested changes, and protects the base image's identity and unrequested content. It does not write shot timelines or audio fields.
 

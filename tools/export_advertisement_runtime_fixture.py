@@ -16,7 +16,7 @@ from typing import Any
 
 
 KNOWN_GOOD_V6_SHA256 = (
-    "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83"
+    "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230"
 )
 
 

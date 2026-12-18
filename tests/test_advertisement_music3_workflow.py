@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from contextlib import redirect_stdout
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
@@ -12,7 +13,6 @@ import tempfile
 import threading
 import unittest
 import uuid
-
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDER_PATH = ROOT / "tools" / "build_advertisement_music3_workflow.py"
@@ -34,25 +34,58 @@ def _scalar_definition(value: object) -> list[object]:
     return ["STRING", {"default": value, "multiline": isinstance(value, str) and "\n" in value}]
 
 
+@lru_cache(maxsize=1)
+def _package_node_classes() -> dict[str, type]:
+    comfy_root = ROOT.parents[1]
+    if str(comfy_root) not in sys.path:
+        sys.path.append(str(comfy_root))
+    package_name = f"advertisement_workflow_metadata_{uuid.uuid4().hex}"
+    spec = importlib.util.spec_from_file_location(
+        package_name,
+        ROOT / "__init__.py",
+        submodule_search_locations=[str(ROOT)],
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - import machinery guard
+        raise RuntimeError("Could not load DiffusionGemma node metadata.")
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[package_name] = package
+    spec.loader.exec_module(package)
+    return package.NODE_CLASS_MAPPINGS
+
+
 def synthetic_object_info(graph: dict[str, object]) -> dict[str, object]:
     """Build the smallest /object_info envelope needed by this exact graph."""
 
+    node_classes = _package_node_classes()
     class_inputs: dict[str, dict[str, list[object]]] = {}
     class_order: dict[str, list[str]] = {}
     maximum_output_slot: dict[str, int] = {}
     class_titles: dict[str, str] = {}
     for node in graph.values():
         class_type = str(node["class_type"])
+        node_class = node_classes.get(class_type)
+        input_schema: dict[str, object] = {}
+        if node_class is not None:
+            declared_inputs = node_class.INPUT_TYPES()
+            for section in ("required", "optional"):
+                input_schema.update(declared_inputs.get(section, {}))
         class_inputs.setdefault(class_type, {})
         class_order.setdefault(class_type, [])
         class_titles.setdefault(class_type, class_type)
         for name, value in node.get("inputs", {}).items():
             if name not in class_order[class_type]:
                 class_order[class_type].append(name)
+            definition = input_schema.get(name)
+            if isinstance(definition, (tuple, list)):
+                definition = list(definition)
             if not builder._is_connection(value):
-                class_inputs[class_type][name] = _scalar_definition(value)
+                class_inputs[class_type][name] = (
+                    definition if definition is not None else _scalar_definition(value)
+                )
             else:
-                class_inputs[class_type].setdefault(name, ["*", {}])
+                class_inputs[class_type][name] = (
+                    definition if definition is not None else ["*", {}]
+                )
     for node in graph.values():
         for value in node.get("inputs", {}).values():
             if not builder._is_connection(value):
@@ -65,11 +98,17 @@ def synthetic_object_info(graph: dict[str, object]) -> dict[str, object]:
     result: dict[str, object] = {}
     for class_type, inputs in class_inputs.items():
         output_count = maximum_output_slot.get(class_type, -1) + 1
+        node_class = node_classes.get(class_type)
+        output_types = list(getattr(node_class, "RETURN_TYPES", ()))
+        output_count = max(output_count, len(output_types))
+        output_names = [f"output_{index}" for index in range(output_count)]
+        declared_output_names = list(getattr(node_class, "RETURN_NAMES", ()))
+        output_names[: len(declared_output_names)] = declared_output_names
         result[class_type] = {
             "input": {"required": inputs},
             "input_order": {"required": class_order[class_type]},
-            "output": ["*"] * output_count,
-            "output_name": [f"output_{index}" for index in range(output_count)],
+            "output": output_types + ["*"] * (output_count - len(output_types)),
+            "output_name": output_names,
             "display_name": class_titles[class_type],
             "python_module": (
                 "custom_nodes.ComfyUI-DiffusionGemmaPromptBuilder"

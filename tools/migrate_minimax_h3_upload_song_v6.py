@@ -85,8 +85,10 @@ REPOSITORY_EXAMPLE = (
     / "examples"
     / "15_minimax_h3_ref2va_music_video_v6.json"
 )
+# Exact pin after adding the required `ref2va_task=standard` widget to the
+# repository V6 example; source workflow behavior and lineage remain the same.
 REPOSITORY_EXAMPLE_CANONICAL_SHA256 = (
-    "e3fd1889891fd92f75580a34210fb94e90ae3468d01c8275f06e425e4d46a875"
+    "e5358c62de99f39c32f8e4edf1b9d27a37d3fefcd11b51bf84d66603dc061154"
 )
 
 START_NODE_ID = 116

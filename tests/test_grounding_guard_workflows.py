@@ -211,10 +211,11 @@ class StrictGroundingWorkflowTests(unittest.TestCase):
                     for node in workflow["nodes"]
                     if node["type"] == "DiffusionGemmaMiniMaxH3TargetProfile"
                 )
-                self.assertEqual(len(target["widgets_values"]), 11)
+                self.assertEqual(len(target["widgets_values"]), 12)
                 self.assertEqual(target["widgets_values"][0], expected_mode)
                 self.assertEqual(target["widgets_values"][4], "auto")
                 self.assertEqual(target["widgets_values"][6], "auto")
+                self.assertEqual(target["widgets_values"][11], "standard")
 
     def test_all_shipped_director_examples_use_model_specific_targets(self):
         expected = {
@@ -224,11 +225,11 @@ class StrictGroundingWorkflowTests(unittest.TestCase):
             ),
             "09_minimax_h3_t2va_director.json": (
                 "DiffusionGemmaMiniMaxH3TargetProfile",
-                11,
+                12,
             ),
             "10_minimax_h3_ref2va_director.json": (
                 "DiffusionGemmaMiniMaxH3TargetProfile",
-                11,
+                12,
             ),
             "11_ideogram4_strict_grounded_prompt.json": (
                 "DiffusionGemmaIdeogram4TargetProfile",
@@ -236,7 +237,7 @@ class StrictGroundingWorkflowTests(unittest.TestCase):
             ),
             "12_minimax_h3_ref2va_grounding_guard_drop_in.json": (
                 "DiffusionGemmaMiniMaxH3TargetProfile",
-                11,
+                12,
             ),
         }
         for filename, (expected_type, expected_widget_count) in expected.items():

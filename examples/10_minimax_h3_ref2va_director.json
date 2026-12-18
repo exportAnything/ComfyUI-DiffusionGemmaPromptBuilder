@@ -335,7 +335,7 @@
       ],
       "size": [
         470,
-        620
+        650
       ],
       "flags": {},
       "order": 8,
@@ -369,19 +369,7 @@
       "properties": {
         "Node name for S&R": "DiffusionGemmaMiniMaxH3TargetProfile"
       },
-      "widgets_values": [
-        "ref2va",
-        20,
-        "auto_scene_audio",
-        "",
-        "auto",
-        12,
-        "auto",
-        2,
-        "",
-        "auto",
-        ""
-      ],
+      "widgets_values": ["ref2va", 20, "auto_scene_audio", "", "auto", 12, "auto", 2, "", "auto", "", "standard"],
       "title": "5. MiniMax-H3 Ref2VA target profile"
     },
     {

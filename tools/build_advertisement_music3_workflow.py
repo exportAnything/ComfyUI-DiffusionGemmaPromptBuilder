@@ -30,15 +30,15 @@ import uuid
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 KNOWN_GOOD_UI = REPOSITORY / "examples" / "15_minimax_h3_ref2va_music_video_v6.json"
-KNOWN_GOOD_UI_SHA256 = "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83"
+KNOWN_GOOD_UI_SHA256 = "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230"
 FIELD_TEST_API = (
     REPOSITORY / "examples" / "api" / "16_minimax_h3_ref2va_advertisement_glowbloom_v1_api.json"
 )
-FIELD_TEST_API_CANONICAL_SHA256 = "6296d86a7640ce1babe307f68c3ddab845341e5e1185cb2216924097e9b4f743"
+FIELD_TEST_API_CANONICAL_SHA256 = "87b6fbb0eb4bc6f498d951a5b4485ed0baa6c998b5a8f5a2294da89f201b5b36"
 MUSIC3_API = (
     REPOSITORY / "examples" / "api" / "17_minimax_h3_ref2va_advertisement_music3_glowbloom_v1_api.json"
 )
-MUSIC3_API_CANONICAL_SHA256 = "d6f8d8de431f233c00a1172afca39815b8bd8bd619b633e8e5162db310fffc82"
+MUSIC3_API_CANONICAL_SHA256 = "255c07d428ab4c8e8881b4314fe8eced74739f522cb6e9079aa30862f8e06dd0"
 OUTPUT = REPOSITORY / "examples" / "16_minimax_h3_ref2va_advertisement_music3_v1.json"
 
 SCHEMA = "diffusiongemma.advertisement_music3_workflow"

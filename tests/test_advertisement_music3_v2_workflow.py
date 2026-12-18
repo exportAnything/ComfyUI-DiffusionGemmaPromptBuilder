@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 V1 = ROOT / "examples" / "16_minimax_h3_ref2va_advertisement_music3_v1.json"
 V2 = ROOT / "examples" / "17_minimax_h3_ref2va_advertisement_music3_v2_organized.json"
 V6 = ROOT / "examples" / "15_minimax_h3_ref2va_music_video_v6.json"
-V1_SHA256 = "e0d13fb13159e2bcedf5472109731b596dda91ab82cf63fa808c65ef8c2a4a03"
-V2_SHA256 = "fbd6033d5d6887334e2389c1072d54eff51e988b49ef3452673bd2b00052b639"
-V6_SHA256 = "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83"
-ORGANIZED_V1_SOURCE_SHA256 = "f8bb9d13f1326edce0d7fa90fa37803aeb3519ec3ceeb6bd9bd0aeaf79c7341b"
+V1_SHA256 = "fe1bc0ff2212624289f5788ff3ba2cbc966845e40ee2610d7356f718fb00e801"
+V2_SHA256 = "bf12380f97d8b579c07f6bcad56673e677e2bc97532ee1ee4976928fd1cb92e8"
+V6_SHA256 = "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230"
+ORGANIZED_V1_SOURCE_SHA256 = "fe1bc0ff2212624289f5788ff3ba2cbc966845e40ee2610d7356f718fb00e801"
 
 
 SPEC = importlib.util.spec_from_file_location(

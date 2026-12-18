@@ -2905,20 +2905,7 @@
         "ver": "07f3dc254f187b1b1cb6b8f9fc51a7684cb65f20",
         "Node name for S&R": "DiffusionGemmaMiniMaxH3TargetProfile"
       },
-      "widgets_values": [
-        "ref2va",
-        0,
-        "auto_scene_audio",
-        "",
-        "custom",
-        15,
-        "off",
-        2,
-        "",
-        "auto",
-        "",
-        0
-      ]
+      "widgets_values": ["ref2va", 0, "auto_scene_audio", "", "custom", 15, "off", 2, "", "auto", "", "standard", 0]
     },
     {
       "id": 674,

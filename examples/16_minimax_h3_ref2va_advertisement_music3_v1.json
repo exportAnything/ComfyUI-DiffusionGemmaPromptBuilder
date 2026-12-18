@@ -40,21 +40,16 @@
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             220
           ]
-        },
-        {
-          "name": "MASK",
-          "type": "MASK",
-          "links": []
         }
       ],
       "title": "Picture 1 — performer hero identity",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "LoadImage",
         "diffusiongemma_api_node_id": "179"
       },
@@ -390,6 +385,11 @@
           "name": "candidate_negative_prompt",
           "type": "STRING",
           "links": []
+        },
+        {
+          "name": "candidate_minimax_h3_prompt",
+          "type": "STRING",
+          "links": []
         }
       ],
       "title": "7. Route H3 prompt + resolution — FAST TEST defaults to 0.4 MP",
@@ -474,7 +474,7 @@
       ],
       "size": [
         380.0,
-        126.0
+        98.0
       ],
       "flags": {},
       "order": 3,
@@ -482,8 +482,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "seed",
-          "type": "INT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             109
           ]
@@ -491,13 +491,12 @@
       ],
       "title": "H3 root seed — video only; does not regenerate the locked song",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SeedNode",
         "diffusiongemma_api_node_id": "418"
       },
       "widgets_values": [
-        347267244880142,
-        "fixed"
+        347267244880142
       ]
     },
     {
@@ -517,8 +516,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "MODEL",
-          "type": "MODEL",
+          "name": "output_0",
+          "type": "*",
           "links": [
             23
           ]
@@ -526,7 +525,7 @@
       ],
       "title": "ACE-Step 1.5 Turbo Model",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "UNETLoader",
         "diffusiongemma_api_node_id": "558"
       },
@@ -552,8 +551,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "CLIP",
-          "type": "CLIP",
+          "name": "output_0",
+          "type": "*",
           "links": [
             22,
             40,
@@ -564,7 +563,7 @@
       ],
       "title": "ACE-Step Text Encoders",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "DualCLIPLoader",
         "diffusiongemma_api_node_id": "559"
       },
@@ -592,8 +591,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "VAE",
-          "type": "VAE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             31,
             48,
@@ -604,7 +603,7 @@
       ],
       "title": "ACE-Step VAE",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAELoader",
         "diffusiongemma_api_node_id": "560"
       },
@@ -629,8 +628,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "FLOAT",
-          "type": "FLOAT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             13,
             20,
@@ -643,7 +642,7 @@
       ],
       "title": "ACE FULL SONG DURATION — independent from video duration",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PrimitiveFloat",
         "diffusiongemma_api_node_id": "562"
       },
@@ -660,7 +659,7 @@
       ],
       "size": [
         380.0,
-        148.0
+        120.0
       ],
       "flags": {},
       "order": 29,
@@ -668,17 +667,14 @@
       "inputs": [
         {
           "name": "seconds",
-          "type": "FLOAT",
-          "link": 13,
-          "widget": {
-            "name": "seconds"
-          }
+          "type": "*",
+          "link": 13
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             29,
             46,
@@ -689,12 +685,11 @@
       ],
       "title": "Shared full-song ACE latent — candidates are seed-independent",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "EmptyAceStep1.5LatentAudio",
         "diffusiongemma_api_node_id": "565"
       },
       "widgets_values": [
-        120.0,
         1
       ]
     },
@@ -752,7 +747,7 @@
       ],
       "size": [
         380.0,
-        126.0
+        98.0
       ],
       "flags": {},
       "order": 9,
@@ -760,8 +755,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "seed",
-          "type": "INT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             14
           ]
@@ -769,13 +764,12 @@
       ],
       "title": "Song plan / audition root — independent from LTX seed",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SeedNode",
         "diffusiongemma_api_node_id": "590"
       },
       "widgets_values": [
-        26082301,
-        "fixed"
+        26082301
       ]
     },
     {
@@ -916,70 +910,52 @@
       ],
       "size": [
         380.0,
-        620.0
+        448.0
       ],
       "flags": {},
       "order": 41,
       "mode": 0,
       "inputs": [
         {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 22
-        },
-        {
           "name": "tags",
-          "type": "STRING",
-          "link": 16,
-          "widget": {
-            "name": "tags"
-          }
+          "type": "*",
+          "link": 16
         },
         {
           "name": "lyrics",
-          "type": "STRING",
-          "link": 17,
-          "widget": {
-            "name": "lyrics"
-          }
+          "type": "*",
+          "link": 17
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 18,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 18
         },
         {
           "name": "bpm",
-          "type": "INT",
-          "link": 19,
-          "widget": {
-            "name": "bpm"
-          }
+          "type": "*",
+          "link": 19
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 20,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 20
         },
         {
           "name": "generate_audio_codes",
-          "type": "BOOLEAN",
-          "link": 21,
-          "widget": {
-            "name": "generate_audio_codes"
-          }
+          "type": "*",
+          "link": 21
+        },
+        {
+          "name": "clip",
+          "type": "*",
+          "link": 22
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             32
           ]
@@ -987,21 +963,14 @@
       ],
       "title": "ACE Candidate A — ACE 4B LM / temperature 0.72",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TextEncodeAceStepAudio1.5",
         "diffusiongemma_api_node_id": "623:561"
       },
       "widgets_values": [
-        "",
-        "",
-        0,
-        "fixed",
-        120,
-        120.0,
         "4",
         "unknown",
         "C major",
-        true,
         2.0,
         0.72,
         0.9,
@@ -1026,14 +995,14 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 23
         }
       ],
       "outputs": [
         {
-          "name": "MODEL",
-          "type": "MODEL",
+          "name": "output_0",
+          "type": "*",
           "links": [
             26,
             43,
@@ -1044,7 +1013,7 @@
       ],
       "title": "ACE AuraFlow Sampling",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "ModelSamplingAuraFlow",
         "diffusiongemma_api_node_id": "623:563"
       },
@@ -1069,14 +1038,14 @@
       "inputs": [
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 24
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             28
           ]
@@ -1084,7 +1053,7 @@
       ],
       "title": "Candidate A negative conditioning",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "ConditioningZeroOut",
         "diffusiongemma_api_node_id": "623:564"
       },
@@ -1099,7 +1068,7 @@
       ],
       "size": [
         380.0,
-        376.0
+        320.0
       ],
       "flags": {},
       "order": 58,
@@ -1107,37 +1076,34 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 26
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 25,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 25
         },
         {
           "name": "positive",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 27
         },
         {
           "name": "negative",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 28
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 29
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             30
           ]
@@ -1145,13 +1111,11 @@
       ],
       "title": "ACE Candidate A — 8-step Turbo / CFG 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "KSampler",
         "diffusiongemma_api_node_id": "623:566"
       },
       "widgets_values": [
-        0,
-        "fixed",
         8,
         1.0,
         "euler",
@@ -1176,19 +1140,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 30
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 31
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             253
           ]
@@ -1196,7 +1160,7 @@
       ],
       "title": "Decode ACE Candidate A",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecodeAudio",
         "diffusiongemma_api_node_id": "623:567"
       },
@@ -1265,70 +1229,52 @@
       ],
       "size": [
         380.0,
-        620.0
+        448.0
       ],
       "flags": {},
       "order": 42,
       "mode": 0,
       "inputs": [
         {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 40
-        },
-        {
           "name": "tags",
-          "type": "STRING",
-          "link": 34,
-          "widget": {
-            "name": "tags"
-          }
+          "type": "*",
+          "link": 34
         },
         {
           "name": "lyrics",
-          "type": "STRING",
-          "link": 35,
-          "widget": {
-            "name": "lyrics"
-          }
+          "type": "*",
+          "link": 35
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 36,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 36
         },
         {
           "name": "bpm",
-          "type": "INT",
-          "link": 37,
-          "widget": {
-            "name": "bpm"
-          }
+          "type": "*",
+          "link": 37
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 38,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 38
         },
         {
           "name": "generate_audio_codes",
-          "type": "BOOLEAN",
-          "link": 39,
-          "widget": {
-            "name": "generate_audio_codes"
-          }
+          "type": "*",
+          "link": 39
+        },
+        {
+          "name": "clip",
+          "type": "*",
+          "link": 40
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             49
           ]
@@ -1336,21 +1282,14 @@
       ],
       "title": "ACE Candidate B — ACE 4B LM / temperature 0.72",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TextEncodeAceStepAudio1.5",
         "diffusiongemma_api_node_id": "623:594"
       },
       "widgets_values": [
-        "",
-        "",
-        0,
-        "fixed",
-        120,
-        120.0,
         "4",
         "unknown",
         "C major",
-        true,
         2.0,
         0.72,
         0.9,
@@ -1375,14 +1314,14 @@
       "inputs": [
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 41
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             45
           ]
@@ -1390,7 +1329,7 @@
       ],
       "title": "Candidate B negative conditioning",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "ConditioningZeroOut",
         "diffusiongemma_api_node_id": "623:595"
       },
@@ -1405,7 +1344,7 @@
       ],
       "size": [
         380.0,
-        376.0
+        320.0
       ],
       "flags": {},
       "order": 59,
@@ -1413,37 +1352,34 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 43
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 42,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 42
         },
         {
           "name": "positive",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 44
         },
         {
           "name": "negative",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 45
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 46
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             47
           ]
@@ -1451,13 +1387,11 @@
       ],
       "title": "ACE Candidate B — 8-step Turbo / CFG 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "KSampler",
         "diffusiongemma_api_node_id": "623:596"
       },
       "widgets_values": [
-        0,
-        "fixed",
         8,
         1.0,
         "euler",
@@ -1482,19 +1416,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 47
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 48
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             254
           ]
@@ -1502,7 +1436,7 @@
       ],
       "title": "Decode ACE Candidate B",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecodeAudio",
         "diffusiongemma_api_node_id": "623:597"
       },
@@ -1571,70 +1505,52 @@
       ],
       "size": [
         380.0,
-        620.0
+        448.0
       ],
       "flags": {},
       "order": 43,
       "mode": 0,
       "inputs": [
         {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 57
-        },
-        {
           "name": "tags",
-          "type": "STRING",
-          "link": 51,
-          "widget": {
-            "name": "tags"
-          }
+          "type": "*",
+          "link": 51
         },
         {
           "name": "lyrics",
-          "type": "STRING",
-          "link": 52,
-          "widget": {
-            "name": "lyrics"
-          }
+          "type": "*",
+          "link": 52
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 53,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 53
         },
         {
           "name": "bpm",
-          "type": "INT",
-          "link": 54,
-          "widget": {
-            "name": "bpm"
-          }
+          "type": "*",
+          "link": 54
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 55,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 55
         },
         {
           "name": "generate_audio_codes",
-          "type": "BOOLEAN",
-          "link": 56,
-          "widget": {
-            "name": "generate_audio_codes"
-          }
+          "type": "*",
+          "link": 56
+        },
+        {
+          "name": "clip",
+          "type": "*",
+          "link": 57
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             66
           ]
@@ -1642,21 +1558,14 @@
       ],
       "title": "ACE Candidate C — ACE 4B LM / temperature 0.72",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TextEncodeAceStepAudio1.5",
         "diffusiongemma_api_node_id": "623:599"
       },
       "widgets_values": [
-        "",
-        "",
-        0,
-        "fixed",
-        120,
-        120.0,
         "4",
         "unknown",
         "C major",
-        true,
         2.0,
         0.72,
         0.9,
@@ -1681,14 +1590,14 @@
       "inputs": [
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 58
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             62
           ]
@@ -1696,7 +1605,7 @@
       ],
       "title": "Candidate C negative conditioning",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "ConditioningZeroOut",
         "diffusiongemma_api_node_id": "623:600"
       },
@@ -1711,7 +1620,7 @@
       ],
       "size": [
         380.0,
-        376.0
+        320.0
       ],
       "flags": {},
       "order": 60,
@@ -1719,37 +1628,34 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 60
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 59,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 59
         },
         {
           "name": "positive",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 61
         },
         {
           "name": "negative",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 62
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 63
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             64
           ]
@@ -1757,13 +1663,11 @@
       ],
       "title": "ACE Candidate C — 8-step Turbo / CFG 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "KSampler",
         "diffusiongemma_api_node_id": "623:601"
       },
       "widgets_values": [
-        0,
-        "fixed",
         8,
         1.0,
         "euler",
@@ -1788,19 +1692,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 64
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 65
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             255
           ]
@@ -1808,7 +1712,7 @@
       ],
       "title": "Decode ACE Candidate C",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecodeAudio",
         "diffusiongemma_api_node_id": "623:602"
       },
@@ -1877,70 +1781,52 @@
       ],
       "size": [
         380.0,
-        620.0
+        448.0
       ],
       "flags": {},
       "order": 44,
       "mode": 0,
       "inputs": [
         {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 74
-        },
-        {
           "name": "tags",
-          "type": "STRING",
-          "link": 68,
-          "widget": {
-            "name": "tags"
-          }
+          "type": "*",
+          "link": 68
         },
         {
           "name": "lyrics",
-          "type": "STRING",
-          "link": 69,
-          "widget": {
-            "name": "lyrics"
-          }
+          "type": "*",
+          "link": 69
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 70,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 70
         },
         {
           "name": "bpm",
-          "type": "INT",
-          "link": 71,
-          "widget": {
-            "name": "bpm"
-          }
+          "type": "*",
+          "link": 71
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 72,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 72
         },
         {
           "name": "generate_audio_codes",
-          "type": "BOOLEAN",
-          "link": 73,
-          "widget": {
-            "name": "generate_audio_codes"
-          }
+          "type": "*",
+          "link": 73
+        },
+        {
+          "name": "clip",
+          "type": "*",
+          "link": 74
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             83
           ]
@@ -1948,21 +1834,14 @@
       ],
       "title": "ACE Candidate D — ACE 4B LM / temperature 0.72",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TextEncodeAceStepAudio1.5",
         "diffusiongemma_api_node_id": "623:604"
       },
       "widgets_values": [
-        "",
-        "",
-        0,
-        "fixed",
-        120,
-        120.0,
         "4",
         "unknown",
         "C major",
-        true,
         2.0,
         0.72,
         0.9,
@@ -1987,14 +1866,14 @@
       "inputs": [
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 75
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             79
           ]
@@ -2002,7 +1881,7 @@
       ],
       "title": "Candidate D negative conditioning",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "ConditioningZeroOut",
         "diffusiongemma_api_node_id": "623:605"
       },
@@ -2017,7 +1896,7 @@
       ],
       "size": [
         380.0,
-        376.0
+        320.0
       ],
       "flags": {},
       "order": 61,
@@ -2025,37 +1904,34 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 77
         },
         {
           "name": "seed",
-          "type": "INT",
-          "link": 76,
-          "widget": {
-            "name": "seed"
-          }
+          "type": "*",
+          "link": 76
         },
         {
           "name": "positive",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 78
         },
         {
           "name": "negative",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 79
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 80
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             81
           ]
@@ -2063,13 +1939,11 @@
       ],
       "title": "ACE Candidate D — 8-step Turbo / CFG 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "KSampler",
         "diffusiongemma_api_node_id": "623:606"
       },
       "widgets_values": [
-        0,
-        "fixed",
         8,
         1.0,
         "euler",
@@ -2094,19 +1968,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 81
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 82
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             256
           ]
@@ -2114,7 +1988,7 @@
       ],
       "title": "Decode ACE Candidate D",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecodeAudio",
         "diffusiongemma_api_node_id": "623:607"
       },
@@ -2191,8 +2065,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "VAE",
-          "type": "VAE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             124,
             139,
@@ -2207,7 +2081,7 @@
       ],
       "title": "MiniMax-H3 video VAE",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAELoader",
         "diffusiongemma_api_node_id": "653"
       },
@@ -2232,8 +2106,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "VAE",
-          "type": "VAE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             140,
             151,
@@ -2244,7 +2118,7 @@
       ],
       "title": "MiniMax-H3 audio VAE — conditioning encoder only",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAELoader",
         "diffusiongemma_api_node_id": "654"
       },
@@ -2269,8 +2143,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "MODEL",
-          "type": "MODEL",
+          "name": "output_0",
+          "type": "*",
           "links": [
             215
           ]
@@ -2278,7 +2152,7 @@
       ],
       "title": "MiniMax-H3 Ref2VA — pruned INT8 fast-test model",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "UNETLoader",
         "diffusiongemma_api_node_id": "661"
       },
@@ -2304,8 +2178,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "CLIP",
-          "type": "CLIP",
+          "name": "output_0",
+          "type": "*",
           "links": [
             138,
             149,
@@ -2316,7 +2190,7 @@
       ],
       "title": "MiniMax-H3 Qwen vision-language encoder",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "CLIPLoader",
         "diffusiongemma_api_node_id": "662"
       },
@@ -2335,7 +2209,7 @@
       ],
       "size": [
         380.0,
-        582.0
+        610.0
       ],
       "flags": {},
       "order": 37,
@@ -2439,6 +2313,7 @@
         "",
         "auto",
         "No extra people, duplicate performer, identity drift, masculinization, alternate face, alternate hair or wardrobe, product drift, alternate package, malformed can, alcohol cues, nightclub, concert, unintended singing, speaking, or lip sync outside the selected performance mode, floating text, invented logos, unreadable packaging, incoherent camera path, flicker, or discontinuous product placement.",
+        "standard",
         0
       ]
     },
@@ -2458,11 +2333,6 @@
       "mode": 0,
       "inputs": [
         {
-          "name": "user_prompt",
-          "type": "STRING",
-          "link": 95
-        },
-        {
           "name": "reference_manifest",
           "type": "STRING",
           "link": 93,
@@ -2471,17 +2341,22 @@
           }
         },
         {
-          "name": "reference_images",
-          "type": "IMAGE",
-          "link": 96
-        },
-        {
           "name": "expected_subject_count",
           "type": "INT",
           "link": 94,
           "widget": {
             "name": "expected_subject_count"
           }
+        },
+        {
+          "name": "user_prompt",
+          "type": "STRING",
+          "link": 95
+        },
+        {
+          "name": "reference_images",
+          "type": "IMAGE",
+          "link": 96
         }
       ],
       "outputs": [
@@ -2537,17 +2412,17 @@
       "mode": 0,
       "inputs": [
         {
-          "name": "base_audio_guidance",
-          "type": "STRING",
-          "link": 98
-        },
-        {
           "name": "performance_mode",
           "type": "COMBO",
           "link": 97,
           "widget": {
             "name": "performance_mode"
           }
+        },
+        {
+          "name": "base_audio_guidance",
+          "type": "STRING",
+          "link": 98
         }
       ],
       "outputs": [
@@ -2595,11 +2470,6 @@
       "mode": 0,
       "inputs": [
         {
-          "name": "creative_brief",
-          "type": "STRING",
-          "link": 106
-        },
-        {
           "name": "production_duration_seconds",
           "type": "FLOAT",
           "link": 99,
@@ -2614,16 +2484,6 @@
           "widget": {
             "name": "aspect_ratio"
           }
-        },
-        {
-          "name": "master_audio_sha256",
-          "type": "STRING",
-          "link": 107
-        },
-        {
-          "name": "lyrics",
-          "type": "STRING",
-          "link": 108
         },
         {
           "name": "excerpt_start_seconds",
@@ -2664,6 +2524,21 @@
           "widget": {
             "name": "max_h3_shot_seconds"
           }
+        },
+        {
+          "name": "creative_brief",
+          "type": "STRING",
+          "link": 106
+        },
+        {
+          "name": "master_audio_sha256",
+          "type": "STRING",
+          "link": 107
+        },
+        {
+          "name": "lyrics",
+          "type": "STRING",
+          "link": 108
         }
       ],
       "outputs": [
@@ -2815,38 +2690,32 @@
       ],
       "size": [
         380.0,
-        192.0
+        136.0
       ],
       "flags": {},
       "order": 93,
       "mode": 0,
       "inputs": [
         {
-          "name": "audio",
-          "type": "AUDIO",
-          "link": 113
-        },
-        {
           "name": "start_index",
-          "type": "FLOAT",
-          "link": 111,
-          "widget": {
-            "name": "start_index"
-          }
+          "type": "*",
+          "link": 111
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 112,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 112
+        },
+        {
+          "name": "audio",
+          "type": "*",
+          "link": 113
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             143
           ]
@@ -2854,14 +2723,11 @@
       ],
       "title": "H3 GENERATION LANE 1 AUDIO — relative sync-safe guide slice",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TrimAudioDuration",
         "diffusiongemma_api_node_id": "681"
       },
-      "widgets_values": [
-        0.0,
-        60.0
-      ]
+      "widgets_values": []
     },
     {
       "id": 48,
@@ -2872,38 +2738,32 @@
       ],
       "size": [
         380.0,
-        192.0
+        136.0
       ],
       "flags": {},
       "order": 94,
       "mode": 0,
       "inputs": [
         {
-          "name": "audio",
-          "type": "AUDIO",
-          "link": 116
-        },
-        {
           "name": "start_index",
-          "type": "FLOAT",
-          "link": 114,
-          "widget": {
-            "name": "start_index"
-          }
+          "type": "*",
+          "link": 114
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 115,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 115
+        },
+        {
+          "name": "audio",
+          "type": "*",
+          "link": 116
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             155
           ]
@@ -2911,14 +2771,11 @@
       ],
       "title": "H3 GENERATION LANE 2 AUDIO — relative sync-safe guide slice",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TrimAudioDuration",
         "diffusiongemma_api_node_id": "683"
       },
-      "widgets_values": [
-        0.0,
-        60.0
-      ]
+      "widgets_values": []
     },
     {
       "id": 49,
@@ -2929,38 +2786,32 @@
       ],
       "size": [
         380.0,
-        192.0
+        136.0
       ],
       "flags": {},
       "order": 95,
       "mode": 0,
       "inputs": [
         {
-          "name": "audio",
-          "type": "AUDIO",
-          "link": 119
-        },
-        {
           "name": "start_index",
-          "type": "FLOAT",
-          "link": 117,
-          "widget": {
-            "name": "start_index"
-          }
+          "type": "*",
+          "link": 117
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 118,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 118
+        },
+        {
+          "name": "audio",
+          "type": "*",
+          "link": 119
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             177
           ]
@@ -2968,14 +2819,11 @@
       ],
       "title": "H3 GENERATION LANE 3 AUDIO — relative sync-safe guide slice",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TrimAudioDuration",
         "diffusiongemma_api_node_id": "691"
       },
-      "widgets_values": [
-        0.0,
-        60.0
-      ]
+      "widgets_values": []
     },
     {
       "id": 50,
@@ -2986,38 +2834,32 @@
       ],
       "size": [
         380.0,
-        192.0
+        136.0
       ],
       "flags": {},
       "order": 96,
       "mode": 0,
       "inputs": [
         {
-          "name": "audio",
-          "type": "AUDIO",
-          "link": 122
-        },
-        {
           "name": "start_index",
-          "type": "FLOAT",
-          "link": 120,
-          "widget": {
-            "name": "start_index"
-          }
+          "type": "*",
+          "link": 120
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 121,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 121
+        },
+        {
+          "name": "audio",
+          "type": "*",
+          "link": 122
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             199
           ]
@@ -3025,14 +2867,11 @@
       ],
       "title": "H3 GENERATION LANE 4 AUDIO — relative sync-safe guide slice",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TrimAudioDuration",
         "diffusiongemma_api_node_id": "699"
       },
-      "widgets_values": [
-        0.0,
-        60.0
-      ]
+      "widgets_values": []
     },
     {
       "id": 51,
@@ -3051,19 +2890,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 123
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 124
         }
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             299,
             320
@@ -3072,7 +2911,7 @@
       ],
       "title": "Advertisement H3 lane 1 decoded frames",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecode",
         "diffusiongemma_api_node_id": "710:656"
       },
@@ -3095,8 +2934,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "SAMPLER",
-          "type": "SAMPLER",
+          "name": "output_0",
+          "type": "*",
           "links": [
             128,
             162,
@@ -3107,7 +2946,7 @@
       ],
       "title": "Shared H3 sampler — preserved b430 res_multistep",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "KSamplerSelect",
         "diffusiongemma_api_node_id": "710:657"
       },
@@ -3132,14 +2971,14 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 125
         }
       ],
       "outputs": [
         {
-          "name": "SIGMAS",
-          "type": "SIGMAS",
+          "name": "output_0",
+          "type": "*",
           "links": [
             129,
             163,
@@ -3150,7 +2989,7 @@
       ],
       "title": "Shared H3 schedule — simple / 7 sampling steps",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "BasicScheduler",
         "diffusiongemma_api_node_id": "710:658"
       },
@@ -3177,47 +3016,42 @@
       "inputs": [
         {
           "name": "noise",
-          "type": "NOISE",
+          "type": "*",
           "link": 126
         },
         {
           "name": "guider",
-          "type": "GUIDER",
+          "type": "*",
           "link": 127
         },
         {
           "name": "sampler",
-          "type": "SAMPLER",
+          "type": "*",
           "link": 128
         },
         {
           "name": "sigmas",
-          "type": "SIGMAS",
+          "type": "*",
           "link": 129
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 130
         }
       ],
       "outputs": [
         {
-          "name": "output",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             123
           ]
-        },
-        {
-          "name": "denoised_output",
-          "type": "LATENT",
-          "links": []
         }
       ],
       "title": "H3 GENERATION LANE 1 sampler",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SamplerCustomAdvanced",
         "diffusiongemma_api_node_id": "710:659"
       },
@@ -3240,19 +3074,19 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 131
         },
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 132
         }
       ],
       "outputs": [
         {
-          "name": "GUIDER",
-          "type": "GUIDER",
+          "name": "output_0",
+          "type": "*",
           "links": [
             127
           ]
@@ -3260,7 +3094,7 @@
       ],
       "title": "H3 GENERATION LANE 1 guider",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "BasicGuider",
         "diffusiongemma_api_node_id": "710:660"
       },
@@ -3275,7 +3109,7 @@
       ],
       "size": [
         380.0,
-        148.0
+        92.0
       ],
       "flags": {},
       "order": 80,
@@ -3283,17 +3117,14 @@
       "inputs": [
         {
           "name": "noise_seed",
-          "type": "INT",
-          "link": 133,
-          "widget": {
-            "name": "noise_seed"
-          }
+          "type": "*",
+          "link": 133
         }
       ],
       "outputs": [
         {
-          "name": "NOISE",
-          "type": "NOISE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             126
           ]
@@ -3301,14 +3132,11 @@
       ],
       "title": "H3 GENERATION LANE 1 deterministic noise",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "RandomNoise",
         "diffusiongemma_api_node_id": "710:663"
       },
-      "widgets_values": [
-        0,
-        "fixed"
-      ]
+      "widgets_values": []
     },
     {
       "id": 57,
@@ -3326,92 +3154,80 @@
       "mode": 0,
       "inputs": [
         {
+          "name": "prompt",
+          "type": "*",
+          "link": 134
+        },
+        {
+          "name": "width",
+          "type": "*",
+          "link": 135
+        },
+        {
+          "name": "height",
+          "type": "*",
+          "link": 136
+        },
+        {
+          "name": "length",
+          "type": "*",
+          "link": 137
+        },
+        {
           "name": "clip",
-          "type": "CLIP",
+          "type": "*",
           "link": 138
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 139
         },
         {
           "name": "audio_vae",
-          "type": "VAE",
+          "type": "*",
           "link": 140
         },
         {
-          "name": "prompt",
-          "type": "STRING",
-          "link": 134,
-          "widget": {
-            "name": "prompt"
-          }
-        },
-        {
-          "name": "width",
-          "type": "INT",
-          "link": 135,
-          "widget": {
-            "name": "width"
-          }
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "link": 136,
-          "widget": {
-            "name": "height"
-          }
-        },
-        {
-          "name": "length",
-          "type": "INT",
-          "link": 137,
-          "widget": {
-            "name": "length"
-          }
-        },
-        {
           "name": "ref_images.ref_image_0",
-          "type": "IMAGE",
+          "type": "*",
           "link": 141,
           "localized_name": "ref_images.ref_image_0",
           "label": "ref_image_0"
         },
         {
           "name": "ref_images.ref_image_1",
-          "type": "IMAGE",
+          "type": "*",
           "link": 142,
           "localized_name": "ref_images.ref_image_1",
           "label": "ref_image_1"
         },
         {
-          "name": "ref_images.ref_image_2",
-          "type": "IMAGE",
-          "link": 144,
-          "localized_name": "ref_images.ref_image_2",
-          "label": "ref_image_2"
-        },
-        {
           "name": "ref_audios.ref_audio_0",
-          "type": "AUDIO",
+          "type": "*",
           "link": 143,
           "localized_name": "ref_audios.ref_audio_0",
           "label": "ref_audio_0"
+        },
+        {
+          "name": "ref_images.ref_image_2",
+          "type": "*",
+          "link": 144,
+          "localized_name": "ref_images.ref_image_2",
+          "label": "ref_image_2"
         }
       ],
       "outputs": [
         {
-          "name": "positive",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             211
           ]
         },
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_1",
+          "type": "*",
           "links": [
             130
           ]
@@ -3419,15 +3235,11 @@
       ],
       "title": "H3 GENERATION LANE 1 — P1+P2 performer + P3 product + Audio 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "diffusiongemma_api_node_id": "710:667"
       },
       "widgets_values": [
-        "",
-        1344,
-        768,
-        124,
         "match"
       ]
     },
@@ -3447,99 +3259,87 @@
       "mode": 0,
       "inputs": [
         {
+          "name": "prompt",
+          "type": "*",
+          "link": 145
+        },
+        {
+          "name": "width",
+          "type": "*",
+          "link": 146
+        },
+        {
+          "name": "height",
+          "type": "*",
+          "link": 147
+        },
+        {
+          "name": "length",
+          "type": "*",
+          "link": 148
+        },
+        {
           "name": "clip",
-          "type": "CLIP",
+          "type": "*",
           "link": 149
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 150
         },
         {
           "name": "audio_vae",
-          "type": "VAE",
+          "type": "*",
           "link": 151
         },
         {
-          "name": "prompt",
-          "type": "STRING",
-          "link": 145,
-          "widget": {
-            "name": "prompt"
-          }
-        },
-        {
-          "name": "width",
-          "type": "INT",
-          "link": 146,
-          "widget": {
-            "name": "width"
-          }
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "link": 147,
-          "widget": {
-            "name": "height"
-          }
-        },
-        {
-          "name": "length",
-          "type": "INT",
-          "link": 148,
-          "widget": {
-            "name": "length"
-          }
-        },
-        {
           "name": "ref_images.ref_image_0",
-          "type": "IMAGE",
+          "type": "*",
           "link": 152,
           "localized_name": "ref_images.ref_image_0",
           "label": "ref_image_0"
         },
         {
           "name": "ref_images.ref_image_1",
-          "type": "IMAGE",
+          "type": "*",
           "link": 153,
           "localized_name": "ref_images.ref_image_1",
           "label": "ref_image_1"
         },
         {
+          "name": "ref_audios.ref_audio_0",
+          "type": "*",
+          "link": 155,
+          "localized_name": "ref_audios.ref_audio_0",
+          "label": "ref_audio_0"
+        },
+        {
           "name": "ref_images.ref_image_2",
-          "type": "IMAGE",
+          "type": "*",
           "link": 154,
           "localized_name": "ref_images.ref_image_2",
           "label": "ref_image_2"
         },
         {
           "name": "ref_images.ref_image_3",
-          "type": "IMAGE",
+          "type": "*",
           "link": 156,
           "localized_name": "ref_images.ref_image_3",
           "label": "ref_image_3"
-        },
-        {
-          "name": "ref_audios.ref_audio_0",
-          "type": "AUDIO",
-          "link": 155,
-          "localized_name": "ref_audios.ref_audio_0",
-          "label": "ref_audio_0"
         }
       ],
       "outputs": [
         {
-          "name": "positive",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             212
           ]
         },
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_1",
+          "type": "*",
           "links": [
             164
           ]
@@ -3547,15 +3347,11 @@
       ],
       "title": "H3 GENERATION LANE 2 — P1+P2 performer + P3 product + P4 relay + Audio 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "diffusiongemma_api_node_id": "710:684"
       },
       "widgets_values": [
-        "",
-        1344,
-        768,
-        124,
         "match"
       ]
     },
@@ -3568,7 +3364,7 @@
       ],
       "size": [
         380.0,
-        148.0
+        92.0
       ],
       "flags": {},
       "order": 81,
@@ -3576,17 +3372,14 @@
       "inputs": [
         {
           "name": "noise_seed",
-          "type": "INT",
-          "link": 157,
-          "widget": {
-            "name": "noise_seed"
-          }
+          "type": "*",
+          "link": 157
         }
       ],
       "outputs": [
         {
-          "name": "NOISE",
-          "type": "NOISE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             160
           ]
@@ -3594,14 +3387,11 @@
       ],
       "title": "H3 GENERATION LANE 2 deterministic noise",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "RandomNoise",
         "diffusiongemma_api_node_id": "710:685"
       },
-      "widgets_values": [
-        0,
-        "fixed"
-      ]
+      "widgets_values": []
     },
     {
       "id": 60,
@@ -3620,19 +3410,19 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 158
         },
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 159
         }
       ],
       "outputs": [
         {
-          "name": "GUIDER",
-          "type": "GUIDER",
+          "name": "output_0",
+          "type": "*",
           "links": [
             161
           ]
@@ -3640,7 +3430,7 @@
       ],
       "title": "H3 GENERATION LANE 2 guider",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "BasicGuider",
         "diffusiongemma_api_node_id": "710:686"
       },
@@ -3663,47 +3453,42 @@
       "inputs": [
         {
           "name": "noise",
-          "type": "NOISE",
+          "type": "*",
           "link": 160
         },
         {
           "name": "guider",
-          "type": "GUIDER",
+          "type": "*",
           "link": 161
         },
         {
           "name": "sampler",
-          "type": "SAMPLER",
+          "type": "*",
           "link": 162
         },
         {
           "name": "sigmas",
-          "type": "SIGMAS",
+          "type": "*",
           "link": 163
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 164
         }
       ],
       "outputs": [
         {
-          "name": "output",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             165
           ]
-        },
-        {
-          "name": "denoised_output",
-          "type": "LATENT",
-          "links": []
         }
       ],
       "title": "H3 GENERATION LANE 2 sampler",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SamplerCustomAdvanced",
         "diffusiongemma_api_node_id": "710:687"
       },
@@ -3726,19 +3511,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 165
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 166
         }
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             305,
             321
@@ -3747,7 +3532,7 @@
       ],
       "title": "Advertisement H3 lane 2 decoded frames",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecode",
         "diffusiongemma_api_node_id": "710:688"
       },
@@ -3769,99 +3554,87 @@
       "mode": 0,
       "inputs": [
         {
+          "name": "prompt",
+          "type": "*",
+          "link": 167
+        },
+        {
+          "name": "width",
+          "type": "*",
+          "link": 168
+        },
+        {
+          "name": "height",
+          "type": "*",
+          "link": 169
+        },
+        {
+          "name": "length",
+          "type": "*",
+          "link": 170
+        },
+        {
           "name": "clip",
-          "type": "CLIP",
+          "type": "*",
           "link": 171
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 172
         },
         {
           "name": "audio_vae",
-          "type": "VAE",
+          "type": "*",
           "link": 173
         },
         {
-          "name": "prompt",
-          "type": "STRING",
-          "link": 167,
-          "widget": {
-            "name": "prompt"
-          }
-        },
-        {
-          "name": "width",
-          "type": "INT",
-          "link": 168,
-          "widget": {
-            "name": "width"
-          }
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "link": 169,
-          "widget": {
-            "name": "height"
-          }
-        },
-        {
-          "name": "length",
-          "type": "INT",
-          "link": 170,
-          "widget": {
-            "name": "length"
-          }
-        },
-        {
           "name": "ref_images.ref_image_0",
-          "type": "IMAGE",
+          "type": "*",
           "link": 174,
           "localized_name": "ref_images.ref_image_0",
           "label": "ref_image_0"
         },
         {
           "name": "ref_images.ref_image_1",
-          "type": "IMAGE",
+          "type": "*",
           "link": 175,
           "localized_name": "ref_images.ref_image_1",
           "label": "ref_image_1"
         },
         {
+          "name": "ref_audios.ref_audio_0",
+          "type": "*",
+          "link": 177,
+          "localized_name": "ref_audios.ref_audio_0",
+          "label": "ref_audio_0"
+        },
+        {
           "name": "ref_images.ref_image_2",
-          "type": "IMAGE",
+          "type": "*",
           "link": 176,
           "localized_name": "ref_images.ref_image_2",
           "label": "ref_image_2"
         },
         {
           "name": "ref_images.ref_image_3",
-          "type": "IMAGE",
+          "type": "*",
           "link": 178,
           "localized_name": "ref_images.ref_image_3",
           "label": "ref_image_3"
-        },
-        {
-          "name": "ref_audios.ref_audio_0",
-          "type": "AUDIO",
-          "link": 177,
-          "localized_name": "ref_audios.ref_audio_0",
-          "label": "ref_audio_0"
         }
       ],
       "outputs": [
         {
-          "name": "positive",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             213
           ]
         },
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_1",
+          "type": "*",
           "links": [
             186
           ]
@@ -3869,15 +3642,11 @@
       ],
       "title": "H3 GENERATION LANE 3 — P1+P2 performer + P3 product + P4 relay + Audio 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "diffusiongemma_api_node_id": "710:692"
       },
       "widgets_values": [
-        "",
-        1344,
-        768,
-        124,
         "match"
       ]
     },
@@ -3890,7 +3659,7 @@
       ],
       "size": [
         380.0,
-        148.0
+        92.0
       ],
       "flags": {},
       "order": 82,
@@ -3898,17 +3667,14 @@
       "inputs": [
         {
           "name": "noise_seed",
-          "type": "INT",
-          "link": 179,
-          "widget": {
-            "name": "noise_seed"
-          }
+          "type": "*",
+          "link": 179
         }
       ],
       "outputs": [
         {
-          "name": "NOISE",
-          "type": "NOISE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             182
           ]
@@ -3916,14 +3682,11 @@
       ],
       "title": "H3 GENERATION LANE 3 deterministic noise",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "RandomNoise",
         "diffusiongemma_api_node_id": "710:693"
       },
-      "widgets_values": [
-        0,
-        "fixed"
-      ]
+      "widgets_values": []
     },
     {
       "id": 65,
@@ -3942,19 +3705,19 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 180
         },
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 181
         }
       ],
       "outputs": [
         {
-          "name": "GUIDER",
-          "type": "GUIDER",
+          "name": "output_0",
+          "type": "*",
           "links": [
             183
           ]
@@ -3962,7 +3725,7 @@
       ],
       "title": "H3 GENERATION LANE 3 guider",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "BasicGuider",
         "diffusiongemma_api_node_id": "710:694"
       },
@@ -3985,47 +3748,42 @@
       "inputs": [
         {
           "name": "noise",
-          "type": "NOISE",
+          "type": "*",
           "link": 182
         },
         {
           "name": "guider",
-          "type": "GUIDER",
+          "type": "*",
           "link": 183
         },
         {
           "name": "sampler",
-          "type": "SAMPLER",
+          "type": "*",
           "link": 184
         },
         {
           "name": "sigmas",
-          "type": "SIGMAS",
+          "type": "*",
           "link": 185
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 186
         }
       ],
       "outputs": [
         {
-          "name": "output",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             187
           ]
-        },
-        {
-          "name": "denoised_output",
-          "type": "LATENT",
-          "links": []
         }
       ],
       "title": "H3 GENERATION LANE 3 sampler",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SamplerCustomAdvanced",
         "diffusiongemma_api_node_id": "710:695"
       },
@@ -4048,19 +3806,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 187
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 188
         }
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             311,
             322
@@ -4069,7 +3827,7 @@
       ],
       "title": "Advertisement H3 lane 3 decoded frames",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecode",
         "diffusiongemma_api_node_id": "710:696"
       },
@@ -4091,99 +3849,87 @@
       "mode": 0,
       "inputs": [
         {
+          "name": "prompt",
+          "type": "*",
+          "link": 189
+        },
+        {
+          "name": "width",
+          "type": "*",
+          "link": 190
+        },
+        {
+          "name": "height",
+          "type": "*",
+          "link": 191
+        },
+        {
+          "name": "length",
+          "type": "*",
+          "link": 192
+        },
+        {
           "name": "clip",
-          "type": "CLIP",
+          "type": "*",
           "link": 193
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 194
         },
         {
           "name": "audio_vae",
-          "type": "VAE",
+          "type": "*",
           "link": 195
         },
         {
-          "name": "prompt",
-          "type": "STRING",
-          "link": 189,
-          "widget": {
-            "name": "prompt"
-          }
-        },
-        {
-          "name": "width",
-          "type": "INT",
-          "link": 190,
-          "widget": {
-            "name": "width"
-          }
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "link": 191,
-          "widget": {
-            "name": "height"
-          }
-        },
-        {
-          "name": "length",
-          "type": "INT",
-          "link": 192,
-          "widget": {
-            "name": "length"
-          }
-        },
-        {
           "name": "ref_images.ref_image_0",
-          "type": "IMAGE",
+          "type": "*",
           "link": 196,
           "localized_name": "ref_images.ref_image_0",
           "label": "ref_image_0"
         },
         {
           "name": "ref_images.ref_image_1",
-          "type": "IMAGE",
+          "type": "*",
           "link": 197,
           "localized_name": "ref_images.ref_image_1",
           "label": "ref_image_1"
         },
         {
+          "name": "ref_audios.ref_audio_0",
+          "type": "*",
+          "link": 199,
+          "localized_name": "ref_audios.ref_audio_0",
+          "label": "ref_audio_0"
+        },
+        {
           "name": "ref_images.ref_image_2",
-          "type": "IMAGE",
+          "type": "*",
           "link": 198,
           "localized_name": "ref_images.ref_image_2",
           "label": "ref_image_2"
         },
         {
           "name": "ref_images.ref_image_3",
-          "type": "IMAGE",
+          "type": "*",
           "link": 200,
           "localized_name": "ref_images.ref_image_3",
           "label": "ref_image_3"
-        },
-        {
-          "name": "ref_audios.ref_audio_0",
-          "type": "AUDIO",
-          "link": 199,
-          "localized_name": "ref_audios.ref_audio_0",
-          "label": "ref_audio_0"
         }
       ],
       "outputs": [
         {
-          "name": "positive",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             214
           ]
         },
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_1",
+          "type": "*",
           "links": [
             208
           ]
@@ -4191,15 +3937,11 @@
       ],
       "title": "H3 GENERATION LANE 4 — P1+P2 performer + P3 product + P4 relay + Audio 1",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "diffusiongemma_api_node_id": "710:700"
       },
       "widgets_values": [
-        "",
-        1344,
-        768,
-        124,
         "match"
       ]
     },
@@ -4212,7 +3954,7 @@
       ],
       "size": [
         380.0,
-        148.0
+        92.0
       ],
       "flags": {},
       "order": 83,
@@ -4220,17 +3962,14 @@
       "inputs": [
         {
           "name": "noise_seed",
-          "type": "INT",
-          "link": 201,
-          "widget": {
-            "name": "noise_seed"
-          }
+          "type": "*",
+          "link": 201
         }
       ],
       "outputs": [
         {
-          "name": "NOISE",
-          "type": "NOISE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             204
           ]
@@ -4238,14 +3977,11 @@
       ],
       "title": "H3 GENERATION LANE 4 deterministic noise",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "RandomNoise",
         "diffusiongemma_api_node_id": "710:701"
       },
-      "widgets_values": [
-        0,
-        "fixed"
-      ]
+      "widgets_values": []
     },
     {
       "id": 70,
@@ -4264,19 +4000,19 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 202
         },
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 203
         }
       ],
       "outputs": [
         {
-          "name": "GUIDER",
-          "type": "GUIDER",
+          "name": "output_0",
+          "type": "*",
           "links": [
             205
           ]
@@ -4284,7 +4020,7 @@
       ],
       "title": "H3 GENERATION LANE 4 guider",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "BasicGuider",
         "diffusiongemma_api_node_id": "710:702"
       },
@@ -4307,47 +4043,42 @@
       "inputs": [
         {
           "name": "noise",
-          "type": "NOISE",
+          "type": "*",
           "link": 204
         },
         {
           "name": "guider",
-          "type": "GUIDER",
+          "type": "*",
           "link": 205
         },
         {
           "name": "sampler",
-          "type": "SAMPLER",
+          "type": "*",
           "link": 206
         },
         {
           "name": "sigmas",
-          "type": "SIGMAS",
+          "type": "*",
           "link": 207
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 208
         }
       ],
       "outputs": [
         {
-          "name": "output",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             209
           ]
-        },
-        {
-          "name": "denoised_output",
-          "type": "LATENT",
-          "links": []
         }
       ],
       "title": "H3 GENERATION LANE 4 sampler",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SamplerCustomAdvanced",
         "diffusiongemma_api_node_id": "710:703"
       },
@@ -4370,19 +4101,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 209
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 210
         }
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             323
           ]
@@ -4390,7 +4121,7 @@
       ],
       "title": "Advertisement H3 lane 4 decoded frames",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecode",
         "diffusiongemma_api_node_id": "710:704"
       },
@@ -4593,14 +4324,14 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 215
         }
       ],
       "outputs": [
         {
-          "name": "MODEL",
-          "type": "MODEL",
+          "name": "output_0",
+          "type": "*",
           "links": [
             216
           ]
@@ -4608,7 +4339,7 @@
       ],
       "title": "Official Ref2VA Turbo LoRA — Advertisement baseline strength 0.75",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "LoraLoaderModelOnly",
         "diffusiongemma_api_node_id": "713"
       },
@@ -4634,14 +4365,14 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 216
         }
       ],
       "outputs": [
         {
-          "name": "MODEL",
-          "type": "MODEL",
+          "name": "output_0",
+          "type": "*",
           "links": [
             125,
             131,
@@ -4653,7 +4384,7 @@
       ],
       "title": "H3 Turbo sigma shifts — video 12 / audio 3",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "MiniMaxH3SigmaShift",
         "diffusiongemma_api_node_id": "716"
       },
@@ -4698,21 +4429,16 @@
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             221
           ]
-        },
-        {
-          "name": "MASK",
-          "type": "MASK",
-          "links": []
         }
       ],
       "title": "Picture 2 — same-performer contact sheet",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "LoadImage",
         "diffusiongemma_api_node_id": "721"
       },
@@ -4819,21 +4545,16 @@
       ],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             222
           ]
-        },
-        {
-          "name": "MASK",
-          "type": "MASK",
-          "links": []
         }
       ],
       "title": "Picture 3 — independent product/package contact sheet",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "LoadImage",
         "diffusiongemma_api_node_id": "800"
       },
@@ -5351,8 +5072,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "CLIP",
-          "type": "CLIP",
+          "name": "output_0",
+          "type": "*",
           "links": [
             225
           ]
@@ -5360,7 +5081,7 @@
       ],
       "title": "MiniMax Music 3 pruned INT8 text encoder",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "CLIPLoader",
         "diffusiongemma_api_node_id": "806"
       },
@@ -5387,8 +5108,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "MODEL",
-          "type": "MODEL",
+          "name": "output_0",
+          "type": "*",
           "links": [
             231
           ]
@@ -5396,7 +5117,7 @@
       ],
       "title": "MiniMax Music 3 DiT FP16",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "UNETLoader",
         "diffusiongemma_api_node_id": "807"
       },
@@ -5422,8 +5143,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "VAE",
-          "type": "VAE",
+          "name": "output_0",
+          "type": "*",
           "links": [
             236
           ]
@@ -5431,7 +5152,7 @@
       ],
       "title": "MiniMax Music 3 DAV",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAELoader",
         "diffusiongemma_api_node_id": "808"
       },
@@ -5448,7 +5169,7 @@
       ],
       "size": [
         380.0,
-        354.0
+        242.0
       ],
       "flags": {},
       "order": 46,
@@ -5456,46 +5177,37 @@
       "inputs": [
         {
           "name": "clip",
-          "type": "CLIP",
+          "type": "*",
           "link": 225
         },
         {
           "name": "caption",
-          "type": "STRING",
-          "link": 226,
-          "widget": {
-            "name": "caption"
-          }
+          "type": "*",
+          "link": 226
         },
         {
           "name": "lyrics",
-          "type": "STRING",
-          "link": 227,
-          "widget": {
-            "name": "lyrics"
-          }
+          "type": "*",
+          "link": 227
         },
         {
           "name": "max_duration",
-          "type": "FLOAT",
-          "link": 228,
-          "widget": {
-            "name": "max_duration"
-          }
+          "type": "*",
+          "link": 228
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             229,
             232
           ]
         },
         {
-          "name": "seconds",
-          "type": "FLOAT",
+          "name": "output_1",
+          "type": "*",
           "links": [
             230,
             240
@@ -5504,16 +5216,12 @@
       ],
       "title": "MiniMax Music 3 — 35s commercial candidate conditioning",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "MiniMaxMusic3TextEncode",
         "diffusiongemma_api_node_id": "809"
       },
       "widgets_values": [
-        "",
-        "",
         2026082302,
-        "fixed",
-        120.0,
         1.7,
         50
       ]
@@ -5535,14 +5243,14 @@
       "inputs": [
         {
           "name": "conditioning",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 229
         }
       ],
       "outputs": [
         {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             233
           ]
@@ -5550,7 +5258,7 @@
       ],
       "title": "MiniMax Music 3 negative conditioning",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "ConditioningZeroOut",
         "diffusiongemma_api_node_id": "810"
       },
@@ -5565,7 +5273,7 @@
       ],
       "size": [
         380.0,
-        148.0
+        120.0
       ],
       "flags": {},
       "order": 52,
@@ -5573,17 +5281,14 @@
       "inputs": [
         {
           "name": "seconds",
-          "type": "FLOAT",
-          "link": 230,
-          "widget": {
-            "name": "seconds"
-          }
+          "type": "*",
+          "link": 230
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             234
           ]
@@ -5591,12 +5296,11 @@
       ],
       "title": "MiniMax Music 3 candidate latent",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "EmptyMiniMaxMusic3LatentAudio",
         "diffusiongemma_api_node_id": "811"
       },
       "widgets_values": [
-        120.0,
         1
       ]
     },
@@ -5609,7 +5313,7 @@
       ],
       "size": [
         380.0,
-        354.0
+        298.0
       ],
       "flags": {},
       "order": 57,
@@ -5617,29 +5321,29 @@
       "inputs": [
         {
           "name": "model",
-          "type": "MODEL",
+          "type": "*",
           "link": 231
         },
         {
           "name": "positive",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 232
         },
         {
           "name": "negative",
-          "type": "CONDITIONING",
+          "type": "*",
           "link": 233
         },
         {
           "name": "latent_image",
-          "type": "LATENT",
+          "type": "*",
           "link": 234
         }
       ],
       "outputs": [
         {
-          "name": "LATENT",
-          "type": "LATENT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             235
           ]
@@ -5647,13 +5351,11 @@
       ],
       "title": "MiniMax Music 3 — official 30-step path",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "KSampler",
         "diffusiongemma_api_node_id": "812"
       },
       "widgets_values": [
-        2026082302,
-        "fixed",
         30,
         1.7,
         "euler",
@@ -5678,19 +5380,19 @@
       "inputs": [
         {
           "name": "samples",
-          "type": "LATENT",
+          "type": "*",
           "link": 235
         },
         {
           "name": "vae",
-          "type": "VAE",
+          "type": "*",
           "link": 236
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             241
           ]
@@ -5698,7 +5400,7 @@
       ],
       "title": "MiniMax Music 3 tiled decode",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "VAEDecodeAudioTiled",
         "diffusiongemma_api_node_id": "813"
       },
@@ -6044,38 +5746,32 @@
       ],
       "size": [
         380.0,
-        192.0
+        136.0
       ],
       "flags": {},
       "order": 69,
       "mode": 0,
       "inputs": [
         {
-          "name": "audio",
-          "type": "AUDIO",
-          "link": 266
-        },
-        {
           "name": "start_index",
-          "type": "FLOAT",
-          "link": 267,
-          "widget": {
-            "name": "start_index"
-          }
+          "type": "*",
+          "link": 267
         },
         {
           "name": "duration",
-          "type": "FLOAT",
-          "link": 268,
-          "widget": {
-            "name": "duration"
-          }
+          "type": "*",
+          "link": 268
+        },
+        {
+          "name": "audio",
+          "type": "*",
+          "link": 266
         }
       ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             269
           ]
@@ -6083,14 +5779,11 @@
       ],
       "title": "Selected MiniMax Music 3 30s master window",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "TrimAudioDuration",
         "diffusiongemma_api_node_id": "816"
       },
-      "widgets_values": [
-        0.0,
-        60.0
-      ]
+      "widgets_values": []
     },
     {
       "id": 98,
@@ -7741,19 +7434,19 @@
       "inputs": [
         {
           "name": "images",
-          "type": "IMAGE",
+          "type": "*",
           "link": 342
         },
         {
           "name": "audio",
-          "type": "AUDIO",
+          "type": "*",
           "link": 343
         }
       ],
       "outputs": [
         {
-          "name": "VIDEO",
-          "type": "VIDEO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             344
           ]
@@ -7761,7 +7454,7 @@
       ],
       "title": "Mux exact 30s Advertisement master",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "CreateVideo",
         "diffusiongemma_api_node_id": "837"
       },
@@ -7787,26 +7480,21 @@
       "inputs": [
         {
           "name": "video",
-          "type": "VIDEO",
+          "type": "*",
           "link": 344
         }
       ],
-      "outputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "SAVE REVIEW DRAFT — 30s GLOWBLOOM master",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SaveVideo",
         "diffusiongemma_api_node_id": "838"
       },
       "widgets_values": [
         "diffusiongemma_advertisement/glowbloom_music3/review_drafts/master_30s",
         "mp4",
+        "h264",
         "auto"
       ]
     },
@@ -7827,19 +7515,19 @@
       "inputs": [
         {
           "name": "images",
-          "type": "IMAGE",
+          "type": "*",
           "link": 345
         },
         {
           "name": "audio",
-          "type": "AUDIO",
+          "type": "*",
           "link": 346
         }
       ],
       "outputs": [
         {
-          "name": "VIDEO",
-          "type": "VIDEO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             347
           ]
@@ -7847,7 +7535,7 @@
       ],
       "title": "Mux exact 15s cutdown",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "CreateVideo",
         "diffusiongemma_api_node_id": "839"
       },
@@ -7873,26 +7561,21 @@
       "inputs": [
         {
           "name": "video",
-          "type": "VIDEO",
+          "type": "*",
           "link": 347
         }
       ],
-      "outputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "SAVE REVIEW DRAFT — 15s GLOWBLOOM cutdown",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SaveVideo",
         "diffusiongemma_api_node_id": "840"
       },
       "widgets_values": [
         "diffusiongemma_advertisement/glowbloom_music3/review_drafts/cutdown_15s",
         "mp4",
+        "h264",
         "auto"
       ]
     },
@@ -7913,19 +7596,19 @@
       "inputs": [
         {
           "name": "images",
-          "type": "IMAGE",
+          "type": "*",
           "link": 348
         },
         {
           "name": "audio",
-          "type": "AUDIO",
+          "type": "*",
           "link": 349
         }
       ],
       "outputs": [
         {
-          "name": "VIDEO",
-          "type": "VIDEO",
+          "name": "output_0",
+          "type": "*",
           "links": [
             350
           ]
@@ -7933,7 +7616,7 @@
       ],
       "title": "Mux exact 6s cutdown",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "CreateVideo",
         "diffusiongemma_api_node_id": "841"
       },
@@ -7959,26 +7642,21 @@
       "inputs": [
         {
           "name": "video",
-          "type": "VIDEO",
+          "type": "*",
           "link": 350
         }
       ],
-      "outputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "SAVE REVIEW DRAFT — 6s GLOWBLOOM cutdown",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SaveVideo",
         "diffusiongemma_api_node_id": "842"
       },
       "widgets_values": [
         "diffusiongemma_advertisement/glowbloom_music3/review_drafts/cutdown_6s",
         "mp4",
+        "h264",
         "auto"
       ]
     },
@@ -8003,16 +7681,10 @@
           "link": 351
         }
       ],
-      "outputs": [
-        {
-          "name": "STRING",
-          "type": "STRING",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "ADVERTISEMENT QA STATUS",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PreviewAny",
         "diffusiongemma_api_node_id": "843"
       },
@@ -8035,20 +7707,14 @@
       "inputs": [
         {
           "name": "audio",
-          "type": "AUDIO",
+          "type": "*",
           "link": 352
         }
       ],
-      "outputs": [
-        {
-          "name": "audio",
-          "type": "AUDIO",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "SAVE REVIEW DRAFT — exact 30s MiniMax Music 3 master",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SaveAudio",
         "diffusiongemma_api_node_id": "844"
       },
@@ -8073,20 +7739,14 @@
       "inputs": [
         {
           "name": "audio",
-          "type": "AUDIO",
+          "type": "*",
           "link": 353
         }
       ],
-      "outputs": [
-        {
-          "name": "audio",
-          "type": "AUDIO",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "AUDITION exact 30s MiniMax Music 3 master",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PreviewAudio",
         "diffusiongemma_api_node_id": "845"
       },
@@ -8101,7 +7761,7 @@
       ],
       "size": [
         380.0,
-        126.0
+        98.0
       ],
       "flags": {},
       "order": 23,
@@ -8109,8 +7769,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "seed",
-          "type": "INT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             237
           ]
@@ -8118,13 +7778,12 @@
       ],
       "title": "Music 3 candidate count — one",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SeedNode",
         "diffusiongemma_api_node_id": "846"
       },
       "widgets_values": [
-        1,
-        "fixed"
+        1
       ]
     },
     {
@@ -8144,8 +7803,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "FLOAT",
-          "type": "FLOAT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             244
           ]
@@ -8153,7 +7812,7 @@
       ],
       "title": "Uploaded-song expected BPM — zero means measure",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PrimitiveFloat",
         "diffusiongemma_api_node_id": "847"
       },
@@ -8178,8 +7837,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "STRING",
-          "type": "STRING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             245
           ]
@@ -8187,7 +7846,7 @@
       ],
       "title": "Uploaded-song lyrics — optional outside Lyrics mode",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PrimitiveStringMultiline",
         "diffusiongemma_api_node_id": "848"
       },
@@ -8367,7 +8026,7 @@
       ],
       "size": [
         380.0,
-        126.0
+        98.0
       ],
       "flags": {},
       "order": 27,
@@ -8375,8 +8034,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "seed",
-          "type": "INT",
+          "name": "output_0",
+          "type": "*",
           "links": [
             249
           ]
@@ -8384,13 +8043,12 @@
       ],
       "title": "Legacy ACE candidate count — four",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "SeedNode",
         "diffusiongemma_api_node_id": "850"
       },
       "widgets_values": [
-        4,
-        "fixed"
+        4
       ]
     },
     {
@@ -8410,8 +8068,8 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "STRING",
-          "type": "STRING",
+          "name": "output_0",
+          "type": "*",
           "links": [
             98
           ]
@@ -8419,7 +8077,7 @@
       ],
       "title": "Advertisement performance guidance — music-only H3 motion authority",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PrimitiveStringMultiline",
         "diffusiongemma_api_node_id": "851"
       },
@@ -8448,16 +8106,10 @@
           "link": 354
         }
       ],
-      "outputs": [
-        {
-          "name": "STRING",
-          "type": "STRING",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "SOUNDTRACK QC — always visible, including blocked no-media runs",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PreviewAny",
         "diffusiongemma_api_node_id": "900"
       },
@@ -8484,16 +8136,10 @@
           "link": 355
         }
       ],
-      "outputs": [
-        {
-          "name": "STRING",
-          "type": "STRING",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "DIRECTOR VALIDATION AUDIT — always visible, including blocked no-media runs",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PreviewAny",
         "diffusiongemma_api_node_id": "901"
       },
@@ -8520,16 +8166,10 @@
           "link": 356
         }
       ],
-      "outputs": [
-        {
-          "name": "STRING",
-          "type": "STRING",
-          "links": []
-        }
-      ],
+      "outputs": [],
       "title": "DIRECTOR RAW RESPONSE AUDIT — visible when structured output is malformed",
       "properties": {
-        "cnr_id": "comfy-core",
+        "cnr_id": "hermetic_object_info",
         "Node name for S&R": "PreviewAny",
         "diffusiongemma_api_node_id": "902"
       },
@@ -8661,7 +8301,7 @@
       0,
       12,
       0,
-      "FLOAT"
+      "*"
     ],
     [
       14,
@@ -8669,7 +8309,7 @@
       0,
       15,
       0,
-      "INT"
+      "*"
     ],
     [
       15,
@@ -8684,7 +8324,7 @@
       86,
       0,
       17,
-      1,
+      0,
       "STRING"
     ],
     [
@@ -8692,7 +8332,7 @@
       86,
       1,
       17,
-      2,
+      1,
       "STRING"
     ],
     [
@@ -8700,7 +8340,7 @@
       15,
       0,
       17,
-      3,
+      2,
       "INT"
     ],
     [
@@ -8708,7 +8348,7 @@
       86,
       5,
       17,
-      4,
+      3,
       "INT"
     ],
     [
@@ -8716,15 +8356,15 @@
       11,
       0,
       17,
-      5,
-      "FLOAT"
+      4,
+      "*"
     ],
     [
       21,
       16,
       0,
       17,
-      6,
+      5,
       "BOOLEAN"
     ],
     [
@@ -8732,8 +8372,8 @@
       9,
       0,
       17,
-      0,
-      "CLIP"
+      6,
+      "*"
     ],
     [
       23,
@@ -8741,7 +8381,7 @@
       0,
       18,
       0,
-      "MODEL"
+      "*"
     ],
     [
       24,
@@ -8765,7 +8405,7 @@
       0,
       20,
       0,
-      "MODEL"
+      "*"
     ],
     [
       27,
@@ -8781,7 +8421,7 @@
       0,
       20,
       3,
-      "CONDITIONING"
+      "*"
     ],
     [
       29,
@@ -8789,7 +8429,7 @@
       0,
       20,
       4,
-      "LATENT"
+      "*"
     ],
     [
       30,
@@ -8797,7 +8437,7 @@
       0,
       21,
       0,
-      "LATENT"
+      "*"
     ],
     [
       31,
@@ -8805,7 +8445,7 @@
       0,
       21,
       1,
-      "VAE"
+      "*"
     ],
     [
       32,
@@ -8813,7 +8453,7 @@
       0,
       22,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       33,
@@ -8828,7 +8468,7 @@
       86,
       0,
       23,
-      1,
+      0,
       "STRING"
     ],
     [
@@ -8836,7 +8476,7 @@
       86,
       1,
       23,
-      2,
+      1,
       "STRING"
     ],
     [
@@ -8844,7 +8484,7 @@
       15,
       1,
       23,
-      3,
+      2,
       "INT"
     ],
     [
@@ -8852,7 +8492,7 @@
       86,
       5,
       23,
-      4,
+      3,
       "INT"
     ],
     [
@@ -8860,15 +8500,15 @@
       11,
       0,
       23,
-      5,
-      "FLOAT"
+      4,
+      "*"
     ],
     [
       39,
       16,
       0,
       23,
-      6,
+      5,
       "BOOLEAN"
     ],
     [
@@ -8876,8 +8516,8 @@
       9,
       0,
       23,
-      0,
-      "CLIP"
+      6,
+      "*"
     ],
     [
       41,
@@ -8901,7 +8541,7 @@
       0,
       25,
       0,
-      "MODEL"
+      "*"
     ],
     [
       44,
@@ -8917,7 +8557,7 @@
       0,
       25,
       3,
-      "CONDITIONING"
+      "*"
     ],
     [
       46,
@@ -8925,7 +8565,7 @@
       0,
       25,
       4,
-      "LATENT"
+      "*"
     ],
     [
       47,
@@ -8933,7 +8573,7 @@
       0,
       26,
       0,
-      "LATENT"
+      "*"
     ],
     [
       48,
@@ -8941,7 +8581,7 @@
       0,
       26,
       1,
-      "VAE"
+      "*"
     ],
     [
       49,
@@ -8949,7 +8589,7 @@
       0,
       27,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       50,
@@ -8964,7 +8604,7 @@
       86,
       0,
       28,
-      1,
+      0,
       "STRING"
     ],
     [
@@ -8972,7 +8612,7 @@
       86,
       1,
       28,
-      2,
+      1,
       "STRING"
     ],
     [
@@ -8980,7 +8620,7 @@
       15,
       2,
       28,
-      3,
+      2,
       "INT"
     ],
     [
@@ -8988,7 +8628,7 @@
       86,
       5,
       28,
-      4,
+      3,
       "INT"
     ],
     [
@@ -8996,15 +8636,15 @@
       11,
       0,
       28,
-      5,
-      "FLOAT"
+      4,
+      "*"
     ],
     [
       56,
       16,
       0,
       28,
-      6,
+      5,
       "BOOLEAN"
     ],
     [
@@ -9012,8 +8652,8 @@
       9,
       0,
       28,
-      0,
-      "CLIP"
+      6,
+      "*"
     ],
     [
       58,
@@ -9037,7 +8677,7 @@
       0,
       30,
       0,
-      "MODEL"
+      "*"
     ],
     [
       61,
@@ -9053,7 +8693,7 @@
       0,
       30,
       3,
-      "CONDITIONING"
+      "*"
     ],
     [
       63,
@@ -9061,7 +8701,7 @@
       0,
       30,
       4,
-      "LATENT"
+      "*"
     ],
     [
       64,
@@ -9069,7 +8709,7 @@
       0,
       31,
       0,
-      "LATENT"
+      "*"
     ],
     [
       65,
@@ -9077,7 +8717,7 @@
       0,
       31,
       1,
-      "VAE"
+      "*"
     ],
     [
       66,
@@ -9085,7 +8725,7 @@
       0,
       32,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       67,
@@ -9100,7 +8740,7 @@
       86,
       0,
       33,
-      1,
+      0,
       "STRING"
     ],
     [
@@ -9108,7 +8748,7 @@
       86,
       1,
       33,
-      2,
+      1,
       "STRING"
     ],
     [
@@ -9116,7 +8756,7 @@
       15,
       3,
       33,
-      3,
+      2,
       "INT"
     ],
     [
@@ -9124,7 +8764,7 @@
       86,
       5,
       33,
-      4,
+      3,
       "INT"
     ],
     [
@@ -9132,15 +8772,15 @@
       11,
       0,
       33,
-      5,
-      "FLOAT"
+      4,
+      "*"
     ],
     [
       73,
       16,
       0,
       33,
-      6,
+      5,
       "BOOLEAN"
     ],
     [
@@ -9148,8 +8788,8 @@
       9,
       0,
       33,
-      0,
-      "CLIP"
+      6,
+      "*"
     ],
     [
       75,
@@ -9173,7 +8813,7 @@
       0,
       35,
       0,
-      "MODEL"
+      "*"
     ],
     [
       78,
@@ -9189,7 +8829,7 @@
       0,
       35,
       3,
-      "CONDITIONING"
+      "*"
     ],
     [
       80,
@@ -9197,7 +8837,7 @@
       0,
       35,
       4,
-      "LATENT"
+      "*"
     ],
     [
       81,
@@ -9205,7 +8845,7 @@
       0,
       36,
       0,
-      "LATENT"
+      "*"
     ],
     [
       82,
@@ -9213,7 +8853,7 @@
       0,
       36,
       1,
-      "VAE"
+      "*"
     ],
     [
       83,
@@ -9221,7 +8861,7 @@
       0,
       37,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       84,
@@ -9300,7 +8940,7 @@
       83,
       1,
       43,
-      1,
+      0,
       "STRING"
     ],
     [
@@ -9308,7 +8948,7 @@
       83,
       2,
       43,
-      3,
+      1,
       "INT"
     ],
     [
@@ -9316,7 +8956,7 @@
       82,
       1,
       43,
-      0,
+      2,
       "STRING"
     ],
     [
@@ -9324,7 +8964,7 @@
       84,
       6,
       43,
-      2,
+      3,
       "IMAGE"
     ],
     [
@@ -9332,7 +8972,7 @@
       129,
       2,
       44,
-      1,
+      0,
       "COMBO"
     ],
     [
@@ -9340,15 +8980,15 @@
       131,
       0,
       44,
-      0,
-      "STRING"
+      1,
+      "*"
     ],
     [
       99,
       129,
       0,
       45,
-      1,
+      0,
       "FLOAT"
     ],
     [
@@ -9356,7 +8996,7 @@
       129,
       6,
       45,
-      2,
+      1,
       "COMBO"
     ],
     [
@@ -9364,7 +9004,7 @@
       129,
       12,
       45,
-      5,
+      2,
       "FLOAT"
     ],
     [
@@ -9372,7 +9012,7 @@
       129,
       0,
       45,
-      6,
+      3,
       "FLOAT"
     ],
     [
@@ -9380,7 +9020,7 @@
       129,
       13,
       45,
-      7,
+      4,
       "STRING"
     ],
     [
@@ -9388,7 +9028,7 @@
       129,
       5,
       45,
-      8,
+      5,
       "STRING"
     ],
     [
@@ -9396,7 +9036,7 @@
       129,
       14,
       45,
-      9,
+      6,
       "FLOAT"
     ],
     [
@@ -9404,7 +9044,7 @@
       82,
       1,
       45,
-      0,
+      7,
       "STRING"
     ],
     [
@@ -9412,7 +9052,7 @@
       99,
       2,
       45,
-      3,
+      8,
       "STRING"
     ],
     [
@@ -9420,7 +9060,7 @@
       85,
       2,
       45,
-      4,
+      9,
       "STRING"
     ],
     [
@@ -9429,7 +9069,7 @@
       0,
       46,
       0,
-      "INT"
+      "*"
     ],
     [
       110,
@@ -9444,7 +9084,7 @@
       104,
       5,
       47,
-      1,
+      0,
       "FLOAT"
     ],
     [
@@ -9452,7 +9092,7 @@
       104,
       6,
       47,
-      2,
+      1,
       "FLOAT"
     ],
     [
@@ -9460,7 +9100,7 @@
       98,
       0,
       47,
-      0,
+      2,
       "AUDIO"
     ],
     [
@@ -9468,7 +9108,7 @@
       104,
       10,
       48,
-      1,
+      0,
       "FLOAT"
     ],
     [
@@ -9476,7 +9116,7 @@
       104,
       11,
       48,
-      2,
+      1,
       "FLOAT"
     ],
     [
@@ -9484,7 +9124,7 @@
       98,
       0,
       48,
-      0,
+      2,
       "AUDIO"
     ],
     [
@@ -9492,7 +9132,7 @@
       104,
       15,
       49,
-      1,
+      0,
       "FLOAT"
     ],
     [
@@ -9500,7 +9140,7 @@
       104,
       16,
       49,
-      2,
+      1,
       "FLOAT"
     ],
     [
@@ -9508,7 +9148,7 @@
       98,
       0,
       49,
-      0,
+      2,
       "AUDIO"
     ],
     [
@@ -9516,7 +9156,7 @@
       104,
       20,
       50,
-      1,
+      0,
       "FLOAT"
     ],
     [
@@ -9524,7 +9164,7 @@
       104,
       21,
       50,
-      2,
+      1,
       "FLOAT"
     ],
     [
@@ -9532,7 +9172,7 @@
       98,
       0,
       50,
-      0,
+      2,
       "AUDIO"
     ],
     [
@@ -9541,7 +9181,7 @@
       0,
       51,
       0,
-      "LATENT"
+      "*"
     ],
     [
       124,
@@ -9549,7 +9189,7 @@
       0,
       51,
       1,
-      "VAE"
+      "*"
     ],
     [
       125,
@@ -9557,7 +9197,7 @@
       0,
       53,
       0,
-      "MODEL"
+      "*"
     ],
     [
       126,
@@ -9565,7 +9205,7 @@
       0,
       54,
       0,
-      "NOISE"
+      "*"
     ],
     [
       127,
@@ -9573,7 +9213,7 @@
       0,
       54,
       1,
-      "GUIDER"
+      "*"
     ],
     [
       128,
@@ -9581,7 +9221,7 @@
       0,
       54,
       2,
-      "SAMPLER"
+      "*"
     ],
     [
       129,
@@ -9589,7 +9229,7 @@
       0,
       54,
       3,
-      "SIGMAS"
+      "*"
     ],
     [
       130,
@@ -9597,7 +9237,7 @@
       1,
       54,
       4,
-      "LATENT"
+      "*"
     ],
     [
       131,
@@ -9605,7 +9245,7 @@
       0,
       55,
       0,
-      "MODEL"
+      "*"
     ],
     [
       132,
@@ -9628,7 +9268,7 @@
       104,
       4,
       57,
-      3,
+      0,
       "STRING"
     ],
     [
@@ -9636,7 +9276,7 @@
       5,
       10,
       57,
-      4,
+      1,
       "INT"
     ],
     [
@@ -9644,7 +9284,7 @@
       5,
       11,
       57,
-      5,
+      2,
       "INT"
     ],
     [
@@ -9652,7 +9292,7 @@
       104,
       7,
       57,
-      6,
+      3,
       "INT"
     ],
     [
@@ -9660,24 +9300,24 @@
       41,
       0,
       57,
-      0,
-      "CLIP"
+      4,
+      "*"
     ],
     [
       139,
       38,
       0,
       57,
-      1,
-      "VAE"
+      5,
+      "*"
     ],
     [
       140,
       39,
       0,
       57,
-      2,
-      "VAE"
+      6,
+      "*"
     ],
     [
       141,
@@ -9700,15 +9340,15 @@
       47,
       0,
       57,
-      10,
-      "AUDIO"
+      9,
+      "*"
     ],
     [
       144,
       84,
       2,
       57,
-      9,
+      10,
       "IMAGE"
     ],
     [
@@ -9716,7 +9356,7 @@
       104,
       9,
       58,
-      3,
+      0,
       "STRING"
     ],
     [
@@ -9724,7 +9364,7 @@
       5,
       10,
       58,
-      4,
+      1,
       "INT"
     ],
     [
@@ -9732,7 +9372,7 @@
       5,
       11,
       58,
-      5,
+      2,
       "INT"
     ],
     [
@@ -9740,7 +9380,7 @@
       104,
       12,
       58,
-      6,
+      3,
       "INT"
     ],
     [
@@ -9748,24 +9388,24 @@
       41,
       0,
       58,
-      0,
-      "CLIP"
+      4,
+      "*"
     ],
     [
       150,
       38,
       0,
       58,
-      1,
-      "VAE"
+      5,
+      "*"
     ],
     [
       151,
       39,
       0,
       58,
-      2,
-      "VAE"
+      6,
+      "*"
     ],
     [
       152,
@@ -9788,7 +9428,7 @@
       84,
       2,
       58,
-      9,
+      10,
       "IMAGE"
     ],
     [
@@ -9796,15 +9436,15 @@
       48,
       0,
       58,
-      11,
-      "AUDIO"
+      9,
+      "*"
     ],
     [
       156,
       106,
       0,
       58,
-      10,
+      11,
       "IMAGE"
     ],
     [
@@ -9821,7 +9461,7 @@
       0,
       60,
       0,
-      "MODEL"
+      "*"
     ],
     [
       159,
@@ -9837,7 +9477,7 @@
       0,
       61,
       0,
-      "NOISE"
+      "*"
     ],
     [
       161,
@@ -9845,7 +9485,7 @@
       0,
       61,
       1,
-      "GUIDER"
+      "*"
     ],
     [
       162,
@@ -9853,7 +9493,7 @@
       0,
       61,
       2,
-      "SAMPLER"
+      "*"
     ],
     [
       163,
@@ -9861,7 +9501,7 @@
       0,
       61,
       3,
-      "SIGMAS"
+      "*"
     ],
     [
       164,
@@ -9869,7 +9509,7 @@
       1,
       61,
       4,
-      "LATENT"
+      "*"
     ],
     [
       165,
@@ -9877,7 +9517,7 @@
       0,
       62,
       0,
-      "LATENT"
+      "*"
     ],
     [
       166,
@@ -9885,14 +9525,14 @@
       0,
       62,
       1,
-      "VAE"
+      "*"
     ],
     [
       167,
       104,
       14,
       63,
-      3,
+      0,
       "STRING"
     ],
     [
@@ -9900,7 +9540,7 @@
       5,
       10,
       63,
-      4,
+      1,
       "INT"
     ],
     [
@@ -9908,7 +9548,7 @@
       5,
       11,
       63,
-      5,
+      2,
       "INT"
     ],
     [
@@ -9916,7 +9556,7 @@
       104,
       17,
       63,
-      6,
+      3,
       "INT"
     ],
     [
@@ -9924,24 +9564,24 @@
       41,
       0,
       63,
-      0,
-      "CLIP"
+      4,
+      "*"
     ],
     [
       172,
       38,
       0,
       63,
-      1,
-      "VAE"
+      5,
+      "*"
     ],
     [
       173,
       39,
       0,
       63,
-      2,
-      "VAE"
+      6,
+      "*"
     ],
     [
       174,
@@ -9964,7 +9604,7 @@
       84,
       2,
       63,
-      9,
+      10,
       "IMAGE"
     ],
     [
@@ -9972,15 +9612,15 @@
       49,
       0,
       63,
-      11,
-      "AUDIO"
+      9,
+      "*"
     ],
     [
       178,
       108,
       0,
       63,
-      10,
+      11,
       "IMAGE"
     ],
     [
@@ -9997,7 +9637,7 @@
       0,
       65,
       0,
-      "MODEL"
+      "*"
     ],
     [
       181,
@@ -10013,7 +9653,7 @@
       0,
       66,
       0,
-      "NOISE"
+      "*"
     ],
     [
       183,
@@ -10021,7 +9661,7 @@
       0,
       66,
       1,
-      "GUIDER"
+      "*"
     ],
     [
       184,
@@ -10029,7 +9669,7 @@
       0,
       66,
       2,
-      "SAMPLER"
+      "*"
     ],
     [
       185,
@@ -10037,7 +9677,7 @@
       0,
       66,
       3,
-      "SIGMAS"
+      "*"
     ],
     [
       186,
@@ -10045,7 +9685,7 @@
       1,
       66,
       4,
-      "LATENT"
+      "*"
     ],
     [
       187,
@@ -10053,7 +9693,7 @@
       0,
       67,
       0,
-      "LATENT"
+      "*"
     ],
     [
       188,
@@ -10061,14 +9701,14 @@
       0,
       67,
       1,
-      "VAE"
+      "*"
     ],
     [
       189,
       104,
       19,
       68,
-      3,
+      0,
       "STRING"
     ],
     [
@@ -10076,7 +9716,7 @@
       5,
       10,
       68,
-      4,
+      1,
       "INT"
     ],
     [
@@ -10084,7 +9724,7 @@
       5,
       11,
       68,
-      5,
+      2,
       "INT"
     ],
     [
@@ -10092,7 +9732,7 @@
       104,
       22,
       68,
-      6,
+      3,
       "INT"
     ],
     [
@@ -10100,24 +9740,24 @@
       41,
       0,
       68,
-      0,
-      "CLIP"
+      4,
+      "*"
     ],
     [
       194,
       38,
       0,
       68,
-      1,
-      "VAE"
+      5,
+      "*"
     ],
     [
       195,
       39,
       0,
       68,
-      2,
-      "VAE"
+      6,
+      "*"
     ],
     [
       196,
@@ -10140,7 +9780,7 @@
       84,
       2,
       68,
-      9,
+      10,
       "IMAGE"
     ],
     [
@@ -10148,15 +9788,15 @@
       50,
       0,
       68,
-      11,
-      "AUDIO"
+      9,
+      "*"
     ],
     [
       200,
       110,
       0,
       68,
-      10,
+      11,
       "IMAGE"
     ],
     [
@@ -10173,7 +9813,7 @@
       0,
       70,
       0,
-      "MODEL"
+      "*"
     ],
     [
       203,
@@ -10189,7 +9829,7 @@
       0,
       71,
       0,
-      "NOISE"
+      "*"
     ],
     [
       205,
@@ -10197,7 +9837,7 @@
       0,
       71,
       1,
-      "GUIDER"
+      "*"
     ],
     [
       206,
@@ -10205,7 +9845,7 @@
       0,
       71,
       2,
-      "SAMPLER"
+      "*"
     ],
     [
       207,
@@ -10213,7 +9853,7 @@
       0,
       71,
       3,
-      "SIGMAS"
+      "*"
     ],
     [
       208,
@@ -10221,7 +9861,7 @@
       1,
       71,
       4,
-      "LATENT"
+      "*"
     ],
     [
       209,
@@ -10229,7 +9869,7 @@
       0,
       72,
       0,
-      "LATENT"
+      "*"
     ],
     [
       210,
@@ -10237,7 +9877,7 @@
       0,
       72,
       1,
-      "VAE"
+      "*"
     ],
     [
       211,
@@ -10245,7 +9885,7 @@
       0,
       73,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       212,
@@ -10253,7 +9893,7 @@
       0,
       74,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       213,
@@ -10261,7 +9901,7 @@
       0,
       75,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       214,
@@ -10269,7 +9909,7 @@
       0,
       76,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       215,
@@ -10277,7 +9917,7 @@
       0,
       77,
       0,
-      "MODEL"
+      "*"
     ],
     [
       216,
@@ -10285,7 +9925,7 @@
       0,
       78,
       0,
-      "MODEL"
+      "*"
     ],
     [
       217,
@@ -10317,7 +9957,7 @@
       0,
       84,
       0,
-      "IMAGE"
+      "*"
     ],
     [
       221,
@@ -10325,7 +9965,7 @@
       0,
       84,
       1,
-      "IMAGE"
+      "*"
     ],
     [
       222,
@@ -10333,7 +9973,7 @@
       0,
       84,
       2,
-      "IMAGE"
+      "*"
     ],
     [
       223,
@@ -10357,7 +9997,7 @@
       0,
       90,
       0,
-      "CLIP"
+      "*"
     ],
     [
       226,
@@ -10389,7 +10029,7 @@
       0,
       91,
       0,
-      "CONDITIONING"
+      "*"
     ],
     [
       230,
@@ -10397,7 +10037,7 @@
       1,
       92,
       0,
-      "FLOAT"
+      "*"
     ],
     [
       231,
@@ -10405,7 +10045,7 @@
       0,
       93,
       0,
-      "MODEL"
+      "*"
     ],
     [
       232,
@@ -10413,7 +10053,7 @@
       0,
       93,
       1,
-      "CONDITIONING"
+      "*"
     ],
     [
       233,
@@ -10421,7 +10061,7 @@
       0,
       93,
       2,
-      "CONDITIONING"
+      "*"
     ],
     [
       234,
@@ -10429,7 +10069,7 @@
       0,
       93,
       3,
-      "LATENT"
+      "*"
     ],
     [
       235,
@@ -10437,7 +10077,7 @@
       0,
       94,
       0,
-      "LATENT"
+      "*"
     ],
     [
       236,
@@ -10445,7 +10085,7 @@
       0,
       94,
       1,
-      "VAE"
+      "*"
     ],
     [
       237,
@@ -10453,7 +10093,7 @@
       0,
       95,
       0,
-      "INT"
+      "*"
     ],
     [
       238,
@@ -10477,7 +10117,7 @@
       1,
       95,
       3,
-      "FLOAT"
+      "*"
     ],
     [
       241,
@@ -10485,7 +10125,7 @@
       0,
       95,
       4,
-      "AUDIO"
+      "*"
     ],
     [
       242,
@@ -10509,7 +10149,7 @@
       0,
       95,
       7,
-      "FLOAT"
+      "*"
     ],
     [
       245,
@@ -10517,7 +10157,7 @@
       0,
       95,
       8,
-      "STRING"
+      "*"
     ],
     [
       246,
@@ -10549,7 +10189,7 @@
       0,
       95,
       12,
-      "INT"
+      "*"
     ],
     [
       250,
@@ -10573,7 +10213,7 @@
       0,
       95,
       15,
-      "FLOAT"
+      "*"
     ],
     [
       253,
@@ -10581,7 +10221,7 @@
       0,
       95,
       16,
-      "AUDIO"
+      "*"
     ],
     [
       254,
@@ -10589,7 +10229,7 @@
       0,
       95,
       17,
-      "AUDIO"
+      "*"
     ],
     [
       255,
@@ -10597,7 +10237,7 @@
       0,
       95,
       18,
-      "AUDIO"
+      "*"
     ],
     [
       256,
@@ -10605,7 +10245,7 @@
       0,
       95,
       19,
-      "AUDIO"
+      "*"
     ],
     [
       257,
@@ -10684,7 +10324,7 @@
       96,
       0,
       97,
-      0,
+      2,
       "AUDIO"
     ],
     [
@@ -10692,7 +10332,7 @@
       96,
       1,
       97,
-      1,
+      0,
       "FLOAT"
     ],
     [
@@ -10700,7 +10340,7 @@
       129,
       0,
       97,
-      2,
+      1,
       "FLOAT"
     ],
     [
@@ -10709,7 +10349,7 @@
       0,
       98,
       0,
-      "AUDIO"
+      "*"
     ],
     [
       270,
@@ -10949,7 +10589,7 @@
       0,
       105,
       0,
-      "IMAGE"
+      "*"
     ],
     [
       300,
@@ -10997,7 +10637,7 @@
       0,
       107,
       0,
-      "IMAGE"
+      "*"
     ],
     [
       306,
@@ -11045,7 +10685,7 @@
       0,
       109,
       0,
-      "IMAGE"
+      "*"
     ],
     [
       312,
@@ -11117,7 +10757,7 @@
       0,
       111,
       3,
-      "IMAGE"
+      "*"
     ],
     [
       321,
@@ -11125,7 +10765,7 @@
       0,
       111,
       4,
-      "IMAGE"
+      "*"
     ],
     [
       322,
@@ -11133,7 +10773,7 @@
       0,
       111,
       5,
-      "IMAGE"
+      "*"
     ],
     [
       323,
@@ -11141,7 +10781,7 @@
       0,
       111,
       6,
-      "IMAGE"
+      "*"
     ],
     [
       324,
@@ -11309,7 +10949,7 @@
       0,
       118,
       0,
-      "VIDEO"
+      "*"
     ],
     [
       345,
@@ -11333,7 +10973,7 @@
       0,
       120,
       0,
-      "VIDEO"
+      "*"
     ],
     [
       348,
@@ -11357,7 +10997,7 @@
       0,
       122,
       0,
-      "VIDEO"
+      "*"
     ],
     [
       351,
@@ -11479,10 +11119,10 @@
   "extra": {
     "diffusiongemma.advertisement_music3_workflow": {
       "version": 1,
-      "known_good_v6_file_sha256": "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83",
+      "known_good_v6_file_sha256": "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230",
       "known_good_v6_is_never_overwritten": true,
-      "field_test_api_canonical_sha256": "6296d86a7640ce1babe307f68c3ddab845341e5e1185cb2216924097e9b4f743",
-      "music3_api_canonical_sha256": "d6f8d8de431f233c00a1172afca39815b8bd8bd619b633e8e5162db310fffc82",
+      "field_test_api_canonical_sha256": "87b6fbb0eb4bc6f498d951a5b4485ed0baa6c998b5a8f5a2294da89f201b5b36",
+      "music3_api_canonical_sha256": "255c07d428ab4c8e8881b4314fe8eced74739f522cb6e9079aa30862f8e06dd0",
       "workflow_uuid_is_fresh": true,
       "graph_form": "flattened_independent_no_shared_subgraph_uuid",
       "audio_source_default": "MiniMax Music 3",

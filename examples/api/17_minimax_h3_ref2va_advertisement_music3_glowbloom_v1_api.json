@@ -236,6 +236,7 @@
       "dialogue_guidance": "",
       "negative_prompt_mode": "auto",
       "negative_prompt_guidance": "No extra people, duplicate performer, identity drift, masculinization, alternate face, alternate hair or wardrobe, product drift, alternate package, malformed can, alcohol cues, nightclub, concert, unintended singing, speaking, or lip sync outside the selected performance mode, floating text, invented logos, unreadable packaging, incoherent camera path, flicker, or discontinuous product placement.",
+      "ref2va_task": "standard",
       "shot_count_override": [
         "849",
         9

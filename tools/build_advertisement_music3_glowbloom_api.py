@@ -26,14 +26,14 @@ from typing import Any
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 KNOWN_GOOD_UI = REPOSITORY / "examples" / "15_minimax_h3_ref2va_music_video_v6.json"
-KNOWN_GOOD_UI_SHA256 = "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83"
+KNOWN_GOOD_UI_SHA256 = "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230"
 SOURCE_API = (
     REPOSITORY
     / "examples"
     / "api"
     / "16_minimax_h3_ref2va_advertisement_glowbloom_v1_api.json"
 )
-SOURCE_API_CANONICAL_SHA256 = "6296d86a7640ce1babe307f68c3ddab845341e5e1185cb2216924097e9b4f743"
+SOURCE_API_CANONICAL_SHA256 = "87b6fbb0eb4bc6f498d951a5b4485ed0baa6c998b5a8f5a2294da89f201b5b36"
 OUTPUT_API = (
     REPOSITORY
     / "examples"

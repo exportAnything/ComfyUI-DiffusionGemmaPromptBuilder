@@ -6,6 +6,7 @@ All notable changes to DiffusionGemma Director are recorded here. The format fol
 
 ### Added
 
+- Added a versioned MiniMax H3 Film Director golden corpus from the measured lantern pilot, four offline adversarial fixtures, and a measurement command that reports acceptance, repairs, model calls, and node-versus-queue time beside the checkpoint.
 - Added native in-process MiniMax H3 prompt building for FL2VA, multi-reference Ref2VA, T2VA, and H3 Image edits, including character and face swaps. H3 authoring uses one generation call and at most one focused repair; deterministic transport and structural repairs avoid repeated QA retries.
 - Added the optional Video Studio Film Director for three-shot H3 plans. DiffusionGemma authors concise shot directions; the host compiles the exact six-section H3 prompts, writes a review-first plan JSON with timings, and caches by the directing recipe and reference identity.
 - Added a dedicated MiniMax H3 Image `ref2img` target profile with ordered `<Picture N>` image roles, local-edit identity preservation, multi-image attribute/character transfer guidance, one-paragraph output validation, native-output and repair support, and a 16-image input limit.
@@ -39,6 +40,7 @@ All notable changes to DiffusionGemma Director are recorded here. The format fol
 
 ### Changed
 
+- Made MiniMax H3 task selection explicit in saved workflows: required Ref2VA standard/character/face/custom selection and H3 Image edit/text-to-image, edit strategy, and transfer scope. Appended the new widgets so older saved H3 graphs keep their existing values; they need a one-time re-save to persist the defaulted controls. Updated the shipped GUI/API examples and refreshed exact artifact hash pins.
 - Updated MiniMax-H3 Ref2VA `detailed_description` guidance to make action causality and physical feedback observable: initial composition/state, trigger, action/displacement, contact/consequence, reaction/recovery, and carried-forward state, with VFX, lighting/material changes, and emotion anchored to visible events.
 - Restored the supplied-treatment workflow's quick H3 megapixel selector with `0.1 MP` steps, a proven `0.4 MP` (`480×864`) default, prompt-matched `9:16` framing, and multiple-of-32 dimensions. Resolution-only changes now leave reference preparation and the DiffusionGemma treatment cache untouched.
 - Replaced Advertisement v2's ambiguous generation-length behavior with one visible H3 generation-pass target. The 10-second default prefers three native-cut-aligned passes for a 30-second ad, 7.5 seconds prefers four, and 15 seconds restores two-pass speed. The hard H3 ceiling remains 15 seconds and Director native shots are capped automatically at five seconds.

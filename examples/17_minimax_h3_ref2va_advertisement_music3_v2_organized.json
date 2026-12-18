@@ -2480,6 +2480,7 @@
         "",
         "auto",
         "No extra people, duplicate performer, identity drift, masculinization, alternate face, alternate hair or wardrobe, product drift, alternate package, malformed can, alcohol cues, nightclub, concert, unintended singing, speaking, or lip sync outside the selected performance mode, floating text, invented logos, unreadable packaging, incoherent camera path, flicker, or discontinuous product placement.",
+        "standard",
         0
       ]
     },
@@ -14130,10 +14131,10 @@
   "extra": {
     "diffusiongemma.advertisement_music3_workflow": {
       "version": 2,
-      "known_good_v6_file_sha256": "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83",
+      "known_good_v6_file_sha256": "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230",
       "known_good_v6_is_never_overwritten": true,
-      "field_test_api_canonical_sha256": "6296d86a7640ce1babe307f68c3ddab845341e5e1185cb2216924097e9b4f743",
-      "music3_api_canonical_sha256": "d6f8d8de431f233c00a1172afca39815b8bd8bd619b633e8e5162db310fffc82",
+      "field_test_api_canonical_sha256": "87b6fbb0eb4bc6f498d951a5b4485ed0baa6c998b5a8f5a2294da89f201b5b36",
+      "music3_api_canonical_sha256": "255c07d428ab4c8e8881b4314fe8eced74739f522cb6e9079aa30862f8e06dd0",
       "workflow_uuid_is_fresh": true,
       "graph_form": "organized_two_subgraphs",
       "audio_source_default": "MiniMax Music 3",
@@ -14145,7 +14146,7 @@
       "torchcompile_default": "absent_outside_baseline",
       "advertisement_memory_barriers": 5,
       "source_workflow_id": "d9118b98-cc97-5cf5-81d8-86eff1336120",
-      "source_workflow_file_sha256": "f8bb9d13f1326edce0d7fa90fa37803aeb3519ec3ceeb6bd9bd0aeaf79c7341b",
+      "source_workflow_file_sha256": "fe1bc0ff2212624289f5788ff3ba2cbc966845e40ee2610d7356f718fb00e801",
       "source_workflow_is_never_overwritten": true,
       "max_h3_native_shot_seconds_default": 5.0,
       "max_h3_generation_pass_seconds": 15.0,

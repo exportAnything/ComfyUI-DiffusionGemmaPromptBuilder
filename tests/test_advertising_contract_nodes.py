@@ -304,15 +304,16 @@ class AdvertisementSoundtrackContractTests(unittest.TestCase):
 
 
 class LegacyArtifactImmutabilityTests(unittest.TestCase):
-    # Branch snapshot note (codex/advertisement-workflow @ 431f396): the H3
-    # redesign intentionally updates nodes.py; audio_production_nodes.py also
-    # carries this branch's pinned implementation. Re-pin only with a reviewed
-    # branch-level change to one of these protected files.
+    # Checkpoint snapshot note (1746a56; harness follow-on b00072c): the H3
+    # redesign intentionally updates nodes.py, including its guard-off legacy
+    # dispatch seam. This follow-up appends task widgets after the old inputs
+    # to preserve positional restoration in saved ComfyUI graphs. Re-pin only
+    # with a reviewed branch-level change to one of these protected files.
     EXPECTED = {
         "audio_production_nodes.py": "b99b5825f6edf2fbf65ce7187d6e802e15c66bfb490f47508fc7205cb03963ee",
         "production_planning_nodes.py": "7ae98e808062aab16d8a470c5c8143c9881333354167b79a4d88a3110ab6e1e8",
-        "nodes.py": "44485f59fce298b0328682334358ffaea4aa959a533727fda51e4cf9970f0add",
-        "examples/15_minimax_h3_ref2va_music_video_v6.json": "594f6aef94531f87b74659e1e8004cccdff00716d0cfe263cee6bf2149545c83",
+        "nodes.py": "ba44b8bbe1be049ae1680d73aeaf05c227a19e87f88c054502d2822ce4ab62ac",
+        "examples/15_minimax_h3_ref2va_music_video_v6.json": "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230",
     }
 
     def test_advertisement_extension_did_not_mutate_known_good_legacy_files(self):

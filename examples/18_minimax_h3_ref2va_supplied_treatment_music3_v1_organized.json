@@ -7969,7 +7969,7 @@
       "version": 1,
       "workflow_uuid_is_fresh": true,
       "source_workflow_id": "8e11c55b-f395-486c-ad48-ce82be2e2240",
-      "source_workflow_file_sha256": "fbd6033d5d6887334e2389c1072d54eff51e988b49ef3452673bd2b00052b639",
+      "source_workflow_file_sha256": "bf12380f97d8b579c07f6bcad56673e677e2bc97532ee1ee4976928fd1cb92e8",
       "source_workflow_is_never_overwritten": true,
       "supplied_treatment_is_creative_authority": true,
       "default_preset": "examples/presets/solvera_cute_is_bold_15s.txt",
