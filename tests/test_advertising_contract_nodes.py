@@ -309,10 +309,12 @@ class LegacyArtifactImmutabilityTests(unittest.TestCase):
     # dispatch seam. This follow-up appends task widgets after the old inputs
     # to preserve positional restoration in saved ComfyUI graphs. Re-pin only
     # with a reviewed branch-level change to one of these protected files.
+    # .gitattributes now pins text files to LF, so these hashes are the stored
+    # bytes: a checkout on Windows or Linux yields the same bytes as CI sees.
     EXPECTED = {
-        "audio_production_nodes.py": "b99b5825f6edf2fbf65ce7187d6e802e15c66bfb490f47508fc7205cb03963ee",
+        "audio_production_nodes.py": "06739325c77b962829c9b4cebbaa39d491e923f66369d1a7e73e8807f9fa5ba9",
         "production_planning_nodes.py": "7ae98e808062aab16d8a470c5c8143c9881333354167b79a4d88a3110ab6e1e8",
-        "nodes.py": "ba44b8bbe1be049ae1680d73aeaf05c227a19e87f88c054502d2822ce4ab62ac",
+        "nodes.py": "82ce975e80f15511a156a9ce18adb595e17df490cd379ae28e2f026be6a86a56",
         "examples/15_minimax_h3_ref2va_music_video_v6.json": "ffc21c141624d99232d8d9ee7c09d1379d0754d4d23811b63c6cdab23417b230",
     }
 

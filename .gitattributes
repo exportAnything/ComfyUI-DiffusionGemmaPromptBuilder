@@ -1,0 +1,29 @@
+# Keep stored and checked-out bytes identical everywhere, so the
+# byte-hash guards in tests/ and tools/ cannot drift between platforms.
+* text=auto eol=lf
+
+# Media and weight files must never be line-ending converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.bmp binary
+*.mp4 binary
+*.mov binary
+*.mkv binary
+*.webm binary
+*.wav binary
+*.mp3 binary
+*.flac binary
+*.ogg binary
+*.ico binary
+*.glb binary
+*.gltf binary
+*.ply binary
+*.pt binary
+*.pth binary
+*.ckpt binary
+*.safetensors binary
+*.zip binary
+*.7z binary
