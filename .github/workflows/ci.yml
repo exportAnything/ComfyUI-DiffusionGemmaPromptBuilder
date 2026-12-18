@@ -29,6 +29,18 @@ jobs:
         with:
           path: ComfyUI/custom_nodes/ComfyUI-DiffusionGemmaPromptBuilder
 
+      # The sequence fingerprint hashes the source of every file that can
+      # change what a shot renders, and KJNodes' optimization nodes are one of
+      # them. A runner without that pack loses 32 sequence and qualification
+      # tests to a missing file, so it is checked out at the commit whose copy
+      # this project is developed against: the file is byte for byte identical.
+      - name: Check out KJNodes optimization nodes
+        uses: actions/checkout@v6
+        with:
+          repository: kijai/ComfyUI-KJNodes
+          ref: 780930c1b4b6df347080f1f36d2845c4437358b2
+          path: ComfyUI/custom_nodes/comfyui-kjnodes
+
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
