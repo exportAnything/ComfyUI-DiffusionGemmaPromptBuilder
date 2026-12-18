@@ -5,6 +5,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import os
 from collections import namedtuple
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -74,6 +75,38 @@ def _host_comfyui_root() -> str | None:
     return None
 
 
+def _configure_host_device_layer() -> None:
+    """Give a headless host import the ``--cpu`` decision it never receives.
+
+    ``comfy.cli_args`` parses the command line while it is importing, and
+    ``comfy.model_management`` resolves its torch device during its own
+    import from those arguments. A test process passes no ComfyUI flags, so
+    on a CPU-only torch build the device lookup reaches
+    ``torch.cuda.current_device()`` and raises while the host is still
+    loading, which once removed several dozen test classes from a CI run.
+    The flag is only claimed when this process has no CUDA device, so a GPU
+    host keeps the code path it really runs. ``DG_COMFY_CPU=1`` forces the
+    same decision on a GPU machine to exercise the CPU path beforehand.
+    """
+
+    force_cpu = os.environ.get("DG_COMFY_CPU", "") == "1"
+    try:
+        import torch
+
+        if not force_cpu and torch.cuda.is_available():
+            return
+    except Exception:
+        return
+    argv = list(sys.argv)
+    try:
+        sys.argv = [argv[0], "--cpu"]
+        importlib.import_module("comfy.cli_args")
+    except Exception:
+        pass
+    finally:
+        sys.argv = argv
+
+
 def install_comfy_stubs() -> None:
     """Install the narrow ComfyUI seams exercised by the reframe unit tests.
 
@@ -91,6 +124,7 @@ def install_comfy_stubs() -> None:
         STUB_MODE_ACTIVE = HOST_COMFYUI_ROOT is None
         _MODE_DECIDED = True
     if not STUB_MODE_ACTIVE:
+        _configure_host_device_layer()
         return
 
     folder_paths = ModuleType("folder_paths")
