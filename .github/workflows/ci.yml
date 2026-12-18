@@ -41,6 +41,17 @@ jobs:
           ref: 780930c1b4b6df347080f1f36d2845c4437358b2
           path: ComfyUI/custom_nodes/comfyui-kjnodes
 
+      # The range fingerprint hashes the FastH3 VSA patch sources too, and the
+      # render path refuses to run without that pack beside this one, so seven
+      # range tests errored on a missing file. The pin is the commit this
+      # project is developed against; both hashed files match local bytes.
+      - name: Check out the FastH3 VSA patch
+        uses: actions/checkout@v6
+        with:
+          repository: exportAnything/ComfyUI-FastH3-VSA
+          ref: c1798183d89f7143d021c16507e4bb7ac0b3decc
+          path: ComfyUI/custom_nodes/ComfyUI-FastH3-VSA
+
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
