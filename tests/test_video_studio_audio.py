@@ -13,9 +13,18 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import video_studio_audio as studio
 
-sys.path.append(str(Path(__file__).resolve().parents[2] / "ComfyUI-SplatStage"))
-from four_d_splat.core import splatstage_audio_envelope
-from four_d_splat.splatstage_timeline import analyze_splatstage_audio
+_SPLATSTAGE_ROOT = Path(__file__).resolve().parents[2] / "ComfyUI-SplatStage"
+if _SPLATSTAGE_ROOT.is_dir():
+    sys.path.append(str(_SPLATSTAGE_ROOT))
+try:
+    from four_d_splat.core import splatstage_audio_envelope
+    from four_d_splat.splatstage_timeline import analyze_splatstage_audio
+except ImportError:
+    # The SplatStage nodes ship as a separate package beside this one, so an
+    # install or checkout without them cannot exercise this integration. The
+    # module skips instead of erroring, which keeps the failure honest about
+    # being a missing optional neighbour rather than a broken node.
+    raise unittest.SkipTest("ComfyUI-SplatStage is not installed beside this package") from None
 
 
 class _TimelineNode:
