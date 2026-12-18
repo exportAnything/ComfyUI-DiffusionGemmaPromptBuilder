@@ -40,6 +40,10 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision torchaudio
           python -m pip install -r ../../requirements.txt
           python -m pip install -r requirements.txt
+          # Two test modules import pytest helpers. The development venv has
+          # pytest, a clean runner does not, and one failed import removes an
+          # entire module from discovery instead of failing one test.
+          python -m pip install "pytest>=8.4.0"
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
@@ -47,7 +51,7 @@ jobs:
   schema-readiness:
     name: Schema readiness
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       DG_PROGRESS: "0"
     steps:
@@ -62,7 +66,11 @@ jobs:
       - name: Install schema-test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "jsonschema>=4.26.0"
+          # The readiness smoke imports the node package itself, so it needs
+          # the runtime dependencies a real ComfyUI install would give the
+          # pack, not just jsonschema. jsonschema arrives with them.
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision torchaudio
+          python -m pip install -r requirements.txt
 
       - name: Run readiness and schema smoke
         run: python scripts/smoke_prompt_builder.py
