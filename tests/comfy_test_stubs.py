@@ -75,20 +75,23 @@ def _host_comfyui_root() -> str | None:
     return None
 
 
-def _configure_host_device_layer() -> None:
-    """Give a headless host import the ``--cpu`` decision it never receives.
+def configure_comfy_host_device() -> None:
+    """Make a headless host import behave like ``python main.py --cpu``.
 
-    ``comfy.cli_args`` parses the command line while it is importing, and
-    ``comfy.model_management`` resolves its torch device during its own
-    import from those arguments. A test process passes no ComfyUI flags, so
-    on a CPU-only torch build the device lookup reaches
-    ``torch.cuda.current_device()`` and raises while the host is still
-    loading, which once removed several dozen test classes from a CI run.
-    The flag is only claimed when this process has no CUDA device, so a GPU
-    host keeps the code path it really runs. ``DG_COMFY_CPU=1`` forces the
-    same decision on a GPU machine to exercise the CPU path beforehand.
+    ``comfy.model_management`` chooses its torch device while it is still
+    importing, and the default choice on a CPU-only torch build reaches
+    ``torch.cuda.current_device()`` and raises. A running server escapes that
+    because its operator passed ``--cpu``. The host this suite is pinned to
+    parses no command line at all unless ``comfy.options`` enables parsing, so
+    the decision is written onto the arguments object that ``comfy.cli_args``
+    builds at import, which ``model_management`` reads afterwards. Only a
+    process with no CUDA device is touched, so a GPU host keeps the path it
+    really runs, and ``DG_COMFY_CPU=1`` forces the same decision on a GPU
+    machine to exercise the CPU path before CI does.
     """
 
+    if _host_comfyui_root() is None:
+        return
     force_cpu = os.environ.get("DG_COMFY_CPU", "") == "1"
     try:
         import torch
@@ -97,14 +100,19 @@ def _configure_host_device_layer() -> None:
             return
     except Exception:
         return
-    argv = list(sys.argv)
     try:
-        sys.argv = [argv[0], "--cpu"]
-        importlib.import_module("comfy.cli_args")
-    except Exception:
-        pass
-    finally:
-        sys.argv = argv
+        import comfy.options
+
+        comfy.options.enable_args_parsing(False)
+        import comfy.cli_args
+
+        if not getattr(comfy.cli_args.args, "cpu", False):
+            comfy.cli_args.args.cpu = True
+            print("DiffusionGemma tests: ComfyUI host device set to cpu",
+                  file=sys.stderr)
+    except Exception as exc:
+        print("DiffusionGemma tests: could not set the host device to cpu: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def install_comfy_stubs() -> None:
@@ -124,7 +132,7 @@ def install_comfy_stubs() -> None:
         STUB_MODE_ACTIVE = HOST_COMFYUI_ROOT is None
         _MODE_DECIDED = True
     if not STUB_MODE_ACTIVE:
-        _configure_host_device_layer()
+        configure_comfy_host_device()
         return
 
     folder_paths = ModuleType("folder_paths")
