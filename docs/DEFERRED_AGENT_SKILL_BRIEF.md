@@ -2,6 +2,8 @@
 
 Status: **Pinned for post-hardening implementation; inactive.** This document is intentionally outside `.agents/skills`, so Codex and other compatible agents do not discover or invoke an operating contract that is not finished yet. The separate Advertisement workflow expands the future scope but does not activate or install this Skill.
 
+Scope note (2026-12-18): the Advertisement surface is not part of the 0.3.0 release line; it stays on the `codex/advertisement-workflow` branch. The Advertisement-specific acceptance items below apply only if that surface returns.
+
 Pinned: 2026-08-23
 Last reviewed: 2026-08-24
 

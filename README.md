@@ -4,13 +4,13 @@
 
 # ComfyUI DiffusionGemma Prompt Builder
 
-DiffusionGemma Director provides a five-node prompt-authoring core for ComfyUI: choose one model-specific Target Profile node between Context Hub and the shared Director/validation path. Director companions, reference preparation, audio and music-video production, planning, Film Director/Video Studio workflows, and experimental SplatStage motion planning extend that core. A separate thirty-seven-node Advertisement surface adds typed campaign, reference, soundtrack, shared settings, transport repair, planning, automatic art direction, relay, finishing, QA, and supplied-treatment contracts. DiffusionGemma writes and validates prompts or blueprints; it is not the downstream image or video sampler.
+DiffusionGemma Director provides a five-node prompt-authoring core for ComfyUI: choose one model-specific Target Profile node between Context Hub and the shared Director/validation path. Director companions, reference preparation, audio and music-video production, planning, Film Director/Video Studio workflows, and experimental SplatStage motion planning extend that core. DiffusionGemma writes and validates prompts or blueprints; it is not the downstream image or video sampler.
 
-The primary stable workflow is the working LTX 2.3 character motion-transfer graph in `examples/07_ltx23_character_motion_transfer.json`. Additional Director examples cover native MiniMax H3 T2VA and Ref2VA paths; the separate H3 Image profile writes ordered image-edit prompts. The accumulated synchronized music-video production graph is preserved in `examples/15_minimax_h3_ref2va_music_video_v6.json`; replace its two saved `LoadImage` choices with your own primary identity image and same-person contact sheet before running it. Advertisement work is additive and isolated: it does not migrate, overwrite, or silently change that known-good V6 graph.
+The primary stable workflow is the working LTX 2.3 character motion-transfer graph in `examples/07_ltx23_character_motion_transfer.json`. Additional Director examples cover native MiniMax H3 T2VA and Ref2VA paths; the separate H3 Image profile writes ordered image-edit prompts. The accumulated synchronized music-video production graph is preserved in `examples/15_minimax_h3_ref2va_music_video_v6.json`; replace its two saved `LoadImage` choices with your own primary identity image and same-person contact sheet before running it.
 
 ## Exported Nodes
 
-Eighty-seven node types are registered in ComfyUI: fifty Director, media, production, Video Studio, and experimental nodes, plus the separate thirty-seven-node Advertisement surface. Stable, compatibility, optional, experimental, and Advertisement responsibilities remain intentionally distinct.
+Fifty node types are registered in ComfyUI: Director, media, production, Video Studio, and experimental nodes. Stable, compatibility, optional, and experimental responsibilities remain intentionally distinct.
 
 ### Stable Director Assistant
 
@@ -91,38 +91,6 @@ These controls appear under `prompt/diffusiongemma/production-planning` and prov
 - `DiffusionGemmaH3ShotAssembler` lazily requests only the planned H3 lanes, trims every decoded segment at its retained cut, verifies the master clock and soundtrack duration, concatenates exact frames, and passes the pristine audio object through unchanged.
 - `DiffusionGemmaMultiFormatDeliveryPlanner` records requested reframes and cutdowns as plan-only deliverables; it never claims alternate media was rendered.
 
-### Advertisement Production System
-
-The Advertisement nodes appear under `prompt/diffusiongemma/advertising`. They form a separate, versioned contract stack so commercial fields and delivery rules do not leak into the generic Director or the known-good music-video V6 workflow.
-
-#### Supplied-treatment v1
-
-[`examples/18_minimax_h3_ref2va_supplied_treatment_music3_v1_organized.json`](examples/18_minimax_h3_ref2va_supplied_treatment_music3_v1_organized.json) is a prompt-authoritative sibling workflow. Its supplied prose owns the campaign, duration, timeline, look changes, camera plan, copy, music direction, and final hold; DiffusionGemma derives the executable treatment instead of filling old campaign/product/end-card forms or fixed palette fields.
-
-- The bundled [SOLVÉRA 15-second preset](examples/presets/solvera_cute_is_bold_15s.txt) is the exact default prompt. The [GLOWBLOOM 30-second preset](examples/presets/glowbloom_brighten_in_between_30s.txt) is recovered verbatim from the earlier repository fixture and supplies no invented fixed treatment or palette values.
-- Picture 1 is the primary subject, Picture 2 is a same-subject look/contact sheet, and Picture 3 is any campaign asset the prose assigns, such as product, packaging, fashion, prop, or environment evidence. Those roles and hashes are derived at runtime; Picture 3 is not hard-coded as a product.
-- **H3 MASTER RESOLUTION** restores the familiar one-widget megapixel control: keep its prompt-matched `9:16` aspect and model-compatible multiple of `32`, then change only megapixels in `0.1` steps. The proven `0.4 MP` default remains `480×864`; `0.5`, `0.7`, and `1.0 MP` resolve to `544×960`, `640×1152`, and `768×1376`. The selector drives H3 only, so a resolution-only change reuses the verified reference manifest and DiffusionGemma treatment cache.
-- The planner uses one native H3 pass when a legal treatment fits within 15 seconds, or up to four 5-to-15-second lanes at authored boundaries. A continuity or practical-transition boundary may receive the preceding retained frame as Picture 4. An authored hard cut never receives Picture 4; SOLVÉRA therefore resets without relay at its 10.000-second silent-break boundary.
-- MiniMax Music 3 derives a score from the treatment, but its internal stop, isolated-effect, and beat-return timing remains generative. Use **Upload song** when cues such as SOLVÉRA's 9.9-second stop, bell and footsteps, or 11.2-second beat return must already exist at frame-exact positions.
-- The timed finisher overlays source-exact English/Japanese copy on the generated master at the authored cues and preserves the generated hero tail. It then applies only the source-authored final hold; SOLVÉRA's 0.2-second hold snaps to five frames at 24 fps. A treatment that forbids overlay copy, such as GLOWBLOOM, does not acquire a replacement end card.
-- `python tools/migrate_advertisement_treatment_v1.py --check` deterministically rebuilds and validates the sibling artifact without writing it. The migration never overwrites the source v2 workflow, and the known-good Advertisement v1, Advertisement v2, and music-video V6 files remain hash-guarded and unchanged.
-
-#### Campaign-contract v1/v2
-
-- Campaign and reference contracts type the brand, product, audience, objective, exact copy, substantiated claims, duration, aspect, end card, and deliverables. Reference preparation normalizes and hashes three user-selected image inputs; users do not paste hashes. Picture 1 is the performer hero, Picture 2 is a same-performer contact sheet, Picture 3 is an independent product/package contact sheet, and Picture 4 is a hash-verified, downscaled copy of the exact retained final frame from the previous H3 lane. Picture 4 is continuity evidence only and never becomes performer or product authority. Performer and product references are not merged into one identity sheet.
-- `DiffusionGemmaAdvertisementWorkflowControls` is the saved workflow's one shared settings authority. Advertisement v1 intentionally locks the governed 30-second, 9:16 master and 30/15/6 deliverable contract; Ref2VA mode; H3 audio/dialogue policies; zero-second excerpt start; MiniMax H3 generation model; and 15-second lane ceiling. It shares one native-shot count with Director and the Advertisement planner, drives the splitter aspect, derives tail cutdown starts, and exposes only Natural or Dance performance. Unsupported reference layouts, non-relay seam modes, Lyrics performance without timed evidence, and separate VO without an input path are hidden from this v1 UI rather than offered as broken choices.
-- Advertisement v2 adds `DiffusionGemmaAdvertisementWorkflowControlsV2`, `DiffusionGemmaAdvertisementMasterContractV2`, `DiffusionGemmaAdvertisementPlanningDefaultsV2`, and `DiffusionGemmaAdvertisementMultiShotPlannerV2` without changing v1. Its one new human-facing control is an H3 generation-pass target: 10 seconds prefers three passes for a 30-second ad, 7.5 seconds prefers four, and 15 seconds restores the faster two-pass plan. The hard model ceiling remains 15 seconds. DiffusionGemma native `[Shot N]` blocks are capped automatically at five seconds, and pass seams may use only Director-authored native cuts. The planner tries the preferred pass count, then additional shorter passes, then fewer longer passes; it never retimes, duplicates, or bisects a native shot.
-- V2 art direction is automatic. `DiffusionGemmaAdvertisementArtDirectionRequestV2` asks the existing Director pass for one exact palette line in the H3 style opening; `DiffusionGemmaAdvertisementArtDirectionCompilerV2` accepts that line after refinement or transport repair, falls back to a Product 3-derived accent plus deterministic neutral colors, then to a safe palette, and repairs both brand-copy and accent contrast to at least 4.5:1. `DiffusionGemmaAdvertisementEndCardRendererV2` consumes the hash-bound art contract and exposes no background, brand, or accent color widgets.
-- The soundtrack contract supports `Instrumental`, `Vocal`, and `Auto` content policy and emits a structured MiniMax Music 3 caption plus separately tagged lyrics. The lazy source router exposes three origins: **MiniMax Music 3** by default, **Upload song**, and **Legacy ACE-Step**. An instrumental generated candidate does not need a vocal proxy; a vocal candidate does. All selected sources still pass technical integrity, excerpt, provenance, and waveform-hash locking.
-- A 30-second campaign requests a 35-second MiniMax Music 3 candidate so the selector has five seconds of headroom; generated duration is capped at 60 seconds. The verified local route uses `minimax_music3_text_encoder_pruned_int8_convrot.safetensors` with the native MiniMax Music 3 text encoder, `minimax_music3_dit_fp16.safetensors`, and `minimax_music3_dav.safetensors`.
-- The Advertisement mixer sends a soundtrack-only motion guide to H3. Its reusable node contract supports later non-diegetic voice-over with ducking, hashes, and clipping diagnostics, but the shipped v1 workflow locks VO to `None` until an upload/loader path is connected. A sub-millisecond source-window rounding deficit may be right-padded by at most one millisecond and is recorded; materially short audio still fails closed.
-- The Advertisement planner preserves the Picture 1/2 performer authorities and Picture 3 product authority on every lane, while Picture 4 carries only the retained previous-lane tail. V2 raises each persisted Picture 4 relay from 0.064 MP to 0.25 MP and binds its opening/exit instructions to the selected native-cut boundary. The finishing path rejects raster dimensions outside the model-compatible contracted-aspect tolerance, assembles an exact 30-second 9:16 master, replaces its governed tail with a deterministic exact-copy end card, and renders actual 15-second and 6-second frame/audio cutdowns. Requested 1:1 and 16:9 adaptations remain explicitly unrendered until a semantic reframe renderer is connected.
-- Media QA reports `pass`, `fail`, or `not_measured` per check. Product identity, performer identity, copy legibility, audio sync, and technical integrity are a host-owned baseline that an edited widget cannot remove. A bare `pass` without evidence is downgraded to `not_measured`. The three automatic video saves are explicitly labeled and stored as review drafts; a completed ComfyUI queue is not delivery approval.
-
-The Advertisement-owned Director transport repair uses the host-final packet by default and preserves its grounding, runtime, and cache evidence. It may recover the raw model-authored H3 object only when the host explicitly reports JSON parsing failed, plain salvage succeeded, and no real template fallback occurred. Recovery is bounded to invalid in-string backslashes plus exact governed Subject-row delimiters completed from the SHA-locked reference contract; duplicate keys, non-finite values, malformed Unicode, excess repairs, extra prose, metadata disagreement, and reference-authority changes fail closed. The existing H3 validator remains authoritative for prompt structure. The Advertisement-owned memory barrier releases Music 3 resources before Director and H3 without requiring unrelated cleanup-node packs. Schemas under `schemas/advertisement_*.schema.json` version the campaign, references, soundtrack, planning, relay, mix, delivery, adaptation, and QA payloads. Assembly, end-card, and finish reports are hash- and tensor-verified by their host nodes but do not currently have standalone JSON Schema files.
-
-The v1 Project Contract is authoritative for aspect, maximum H3 generation-segment length, and resulting minimum lane count. V2 keeps that 15-second hard ceiling but records a separate human-selected continuity target and lets the native-cut planner choose the effective two-to-four-pass count. Director and the MiniMax-H3 Target Profile remain authoritative for the unique native `[Shot N]` schedule inside those lanes. Missing ideal cut evidence is advisory in v1; v2 instead requires an authored native-cut partition and asks for one refreshed Director packet when cached pre-v2 timestamps cannot satisfy it. Structural errors such as invalid clocks, duplicate/gapped/empty native shot blocks, out-of-range timestamps, stale audio locks, malformed identity manifests, impossible minimum/maximum limits, or more than four required lanes still fail closed. Missing, stale, weak, or malformed lyric timing also remains non-fatal: the planner records a warning and uses Natural/audio-led articulation. Written lyrics are never treated as a timing schedule. H3-generated audio is intentionally discarded; only the selected, hash-locked soundtrack excerpt is muxed into the assembled video.
-
 The former universal `DiffusionGemmaTargetProfile` remains registered and marked deprecated so existing saved workflows continue to load with their exact widget order. New workflows should use one of the three model-specific targets. Other compatibility and utility classes remain in source where exported nodes reuse their behavior internally. The `ltx_reframe.py` module and LTX reframe workflows are retained as unexported prototypes; the retired `ltx_reframe_layout.js` frontend is not part of this release.
 
 ## Packaged Workflow
@@ -160,55 +128,6 @@ The demo output is also included:
 examples/assets/character_motion_transfer/diffusiongemma_ltx_character_demo.mp4
 examples/assets/character_motion_transfer/diffusiongemma_ltx_character_demo.gif
 ```
-
-## Separate Advertisement Workflow
-
-The governed GlowBloom advertisement path is a separate MiniMax-H3 Ref2VA system rather than an edit to the music-video V6 graph. The runtime-proven v1 workflow remains:
-
-```text
-examples/16_minimax_h3_ref2va_advertisement_music3_v1.json
-```
-
-The organized v2 improvement is a new workflow identity and leaves that v1 file untouched:
-
-```text
-examples/17_minimax_h3_ref2va_advertisement_music3_v2_organized.json
-```
-
-The prompt-authoritative supplied-treatment workflow is a third sibling identity and leaves both files above untouched:
-
-```text
-examples/18_minimax_h3_ref2va_supplied_treatment_music3_v1_organized.json
-```
-
-V2 removes the three manual end-card color widgets, derives the finishing palette automatically through the existing DiffusionGemma pass with Product 3 and safe fallbacks, raises relay references to 0.25 MP, and exposes a 10-second generation-pass target that normally selects three native-cut-aligned passes. Its saved source lineage is the user's organized v1 artifact; `tools/migrate_advertisement_music3_v2.py` is a guarded one-time migration for that supplied source, while the checked-in v2 hash and contract test make the resulting artifact durable in this repository.
-
-The corresponding API-format production fixture is a deliberately Music3-only validation graph:
-
-```text
-examples/api/17_minimax_h3_ref2va_advertisement_music3_glowbloom_v1_api.json
-```
-
-Each Advertisement workflow has a fresh revision-1 graph identity and shares no mutable subgraph UUID with V6 or the other Advertisement version. It uses MiniMax Music 3 as its saved default, with Upload song and Legacy ACE-Step available through the lazy source router; the smaller API fixture contains only the default MiniMax Music 3 source and does not claim those UI-only fallbacks. It expects three user assets in the Picture 1 performer / Picture 2 same-performer sheet / Picture 3 product sheet order; Picture 4 is supplied only by the retained-tail relay between H3 lanes. Reference Asset Prep derives all three SHA-256 values from the selected images and keeps the product budget independent. `ADVERTISEMENT CONTROLS` is the one shared 30-second duration, native-shot, performance, and 30/15/6 delivery authority; v2 adds only the continuity-oriented pass target. Duplicated consumer widgets are linked rather than independently editable. The saved Grounding Guard is explicitly labeled as an **OFF baseline**; the separate reference contract, governed packet repair, JSON splitter, and branch gate remain active and fail closed.
-
-The Director loader uses the portable path `models/LLM/diffusiongemma-26B-A4B-it-NVFP4`, relative to the ComfyUI application directory. If ComfyUI is launched from a different working directory or the checkpoint is stored elsewhere, edit that one **Load DiffusionGemma Director** field to the full local repo-folder path before queueing.
-
-For the 30-second preset, Music 3 generates a 35-second candidate and the selector locks one exact 30-second excerpt. H3 receives the music-only motion guide. The reusable mixer supports separate final-mix VO, but this v1 workflow keeps VO disabled until it has an actual input path. The finishing nodes render a deterministic three-second end card containing normalized, case-preserved governed copy and produce real tail-selected 15-second and 6-second cutdowns from the finished master.
-
-The exact v1 release graph is runtime-proven end to end on an isolated ComfyUI `0.33.1` installation with the pruned INT8/ConvRot Music 3 text encoder and the listed H3 assets. The 99-node API graph completed both 15-second H3 lanes, persistent Picture 4 relay, deterministic finishing, every diagnostic root, and real 30-second/15-second/6-second review drafts. The master was exactly 720 frames at 480x864 and 24 fps with a 30.000-second stereo soundtrack; the cutdowns were exactly 360 and 144 frames with matching 15.000-second and 6.000-second audio. A sampled visual contact-sheet review found stable performer/wardrobe and recognizable product continuity plus a legible deterministic end card. The v2 graph has passed source, schema, interface, link, planner, palette-transport, finishing, and compatibility tests against the live 8188 registry, but has not been claimed as a completed 30-second media run. These facts establish technical execution, not delivery approval: the saved QA status still blocks delivery until evidence-backed performer, product, copy, and audio-sync review is recorded.
-
-Known limitations:
-
-- MiniMax-H3 generation remains stochastic. Multiple references and retained-tail continuity reduce drift but cannot guarantee performer likeness, product geometry, packaging text, or demographic presentation.
-- V2's three-pass default reduces long independent drift and avoids bisecting authored shots, but it cannot mathematically guarantee an invisible diffusion seam. The 15-second target remains available when speed matters more; compare locked-seed drafts before changing the production default.
-- Automatic end-card styling accepts a strict Director palette line when present. Refinement may still omit or malform that optional finishing carrier, in which case the compiler records the fallback and derives an accent from the hash-matched Product 3 pixels or uses the safe accessible palette; it never exposes stale manual colors.
-- Exact brand, CTA, and legal copy is guaranteed only in the deterministic end card. Do not treat generated in-scene labels as reliable typography or a substantiated claim.
-- The 15-second and 6-second outputs are real temporal cutdowns. Requested 1:1 and 16:9 adaptations are status-only until a semantic reframe renderer is connected.
-- Visual identity, package consistency, copy legibility, and audio sync require measured or human evidence. The QA gate intentionally reports `not_measured` and keeps delivery unapproved when that evidence is absent.
-- MiniMax Music 3 tempo remains generative. The runtime-proven candidate passed technical QC but the signal analyzer estimated `87.890625` BPM against the requested `122`, and recorded that mismatch as an advisory. H3 follows the selected waveform itself; use a locked upload or stricter candidate policy when an exact tempo is mandatory.
-- Automatic saves are review drafts, not QA-gated delivery exports. A pass requires evidence for every required check; a bare pass is downgraded to `not_measured`.
-- The combined editable workflow includes a real Legacy ACE fallback. ComfyUI may validate linked lazy loader/model choices before branch selection, so `acestep_v1.5_turbo.safetensors`, `qwen_0.6b_ace15.safetensors`, `qwen_4b_ace15.safetensors`, and `ace_1.5_vae.safetensors` must remain visible even when MiniMax Music 3 is selected. The Music3-only API fixture does not require that fallback branch.
-- The fictional GlowBloom references, soundtrack, and rendered campaign media are not bundled as distributable production assets. Replace the fixture's local input selections and review every claim before commercial use.
 
 ## Recommended Wiring
 
@@ -437,7 +356,7 @@ Official references:
 
 The established Director surface retains its ComfyUI `0.30.1` / Python 3.11 compatibility baseline. Registry metadata declares `requires-comfyui = ">=0.30.1"`: this remains the package-wide minimum-compatible-version constraint unless an exported node makes a newer core mandatory.
 
-The separate Advertisement + native MiniMax Music 3 workflow requires ComfyUI `>=0.33.1`. Its complete two-lane H3 campaign path was runtime-proven on `0.33.1`, including the pruned INT8/ConvRot Music 3 text encoder, portable Director checkpoint path, governed two-call Director refinement, persistent relay, and exact 30/15/6 finishing. This narrower Advertisement requirement does not change the preserved V6 workflow, and technical completion does not override the Advertisement QA gate's evidence requirements.
+The native MiniMax H3 and MiniMax Music 3 generation nodes the H3 examples wire into come from ComfyUI itself, so those examples need a ComfyUI build that exposes those classes (`>=0.33.1` in practice). The package-wide `requires-comfyui` constraint stays `>=0.30.1` for the Director core path, which does not touch them.
 
 ## Runtime Dependencies
 
@@ -445,6 +364,7 @@ This pack assumes a working ComfyUI install with CUDA-capable PyTorch. The Pytho
 
 - `transformers>=5.12.1`
 - `accelerate>=1.14.0`
+- `av>=12.0.0`
 - `comfy-kitchen>=0.2.10`
 - `jsonschema>=4.26.0`
 - `numpy>=1.26.0`
@@ -468,7 +388,7 @@ Place the whole repo folder at:
 ComfyUI/models/LLM/diffusiongemma-26B-A4B-it-NVFP4
 ```
 
-MiniMax Music 3 models used by the separate Advertisement fixture:
+MiniMax Music 3 models used by the music-video example:
 
 ```text
 ComfyUI/models/text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors
@@ -476,9 +396,9 @@ ComfyUI/models/diffusion_models/minimax_music3_dit_fp16.safetensors
 ComfyUI/models/vae/minimax_music3_dav.safetensors
 ```
 
-The INT8/ConvRot text-encoder selection is the locally runtime-proven ComfyUI `0.33.1` path. Model files are not bundled with this repository.
+The INT8/ConvRot text-encoder selection is the layout this workstation runs. Model files are not bundled with this repository.
 
-MiniMax H3 models used by both Advertisement artifacts:
+MiniMax H3 models used by the H3 examples:
 
 ```text
 ComfyUI/models/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
@@ -490,7 +410,7 @@ ComfyUI/models/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
 
 The saved baseline uses seven scheduler steps with the Turbo LoRA at strength `0.75`, video sigma shift `12`, and audio sigma shift `3`. These H3 files are also local dependencies and are not bundled.
 
-The combined user-editable workflow also retains the Legacy ACE-Step fallback. Because ComfyUI can validate linked lazy model selections before executing the chosen branch, `acestep_v1.5_turbo.safetensors`, `qwen_0.6b_ace15.safetensors`, `qwen_4b_ace15.safetensors`, and `ace_1.5_vae.safetensors` must be discoverable even when the saved source mode remains MiniMax Music 3. The ACE fallback has no LoRA dependency. Use the Music3-only API fixture when that fallback is intentionally unavailable.
+The combined user-editable workflow also retains the Legacy ACE-Step fallback. Because ComfyUI can validate linked lazy model selections before executing the chosen branch, `acestep_v1.5_turbo.safetensors`, `qwen_0.6b_ace15.safetensors`, `qwen_4b_ace15.safetensors`, and `ace_1.5_vae.safetensors` must be discoverable even when the saved source mode remains MiniMax Music 3. The ACE fallback has no LoRA dependency.
 
 LTX 2.3 diffusion model:
 
