@@ -16,6 +16,13 @@ The adversarial fixtures cover:
 - Guard-off dispatch leaking null `backend_options` or `backend_results` into
   the legacy call.
 
+The compatibility fixture `fixtures/legacy_ref2va_target_profile_widgets.json`
+contains a saved 12-value Ref2VA Target Profile with `shot_count_override=9`.
+The browser migration test consumes that fixture and verifies the load yields
+the current fifteen-value order: `ref2va_task=standard`, the two other new inputs
+left at their defaults, and the saved override still on `shot_count_override`. It
+is a saved-graph compatibility case, not an additional measured model plan.
+
 Run the offline contract checks with the normal unittest discovery. To emit the
 pilot measurement report next to the checkpoint directory, run:
 

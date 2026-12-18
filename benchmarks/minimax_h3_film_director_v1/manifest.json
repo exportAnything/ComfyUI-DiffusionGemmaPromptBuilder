@@ -7,6 +7,13 @@
     "film_plan_sha256": "29106949d979d38c8c9cda6ccd2b0454572d65882057aa969348c04ce13f75ee",
     "failed_plan_sha256": "c02c8c5acd951f32075269d1b5106715aa4dfa88abc45b5254266f0ad40ec11e"
   },
+  "compatibility_fixtures": [
+    {
+      "id": "legacy_ref2va_profile_with_shot_count_override",
+      "fixture": "fixtures/legacy_ref2va_target_profile_widgets.json",
+      "purpose": "Preserve the final legacy widget value as shot_count_override while inserting the default Ref2VA task and leaving the other new inputs at their defaults, so a migrated graph serializes one value per current widget."
+    }
+  ],
   "cases": [
     {
       "id": "pilot_lantern_three_shot",
