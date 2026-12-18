@@ -72,14 +72,61 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 "dialogue_guidance",
                 "negative_prompt_mode",
                 "negative_prompt_guidance",
+                "ref2va_task",
             ],
         )
-        self.assertEqual(list(h3["optional"]), ["prompt_profile", "shot_count_override"])
+        self.assertEqual(
+            list(h3["required"]["ref2va_task"][0]),
+            ["standard", "character_swap", "face_swap", "custom"],
+        )
+        self.assertEqual(
+            list(h3["optional"]),
+            ["transfer_scope", "prompt_profile", "shot_count_override"],
+        )
+        self.assertEqual(h3["optional"]["transfer_scope"][1]["default"], "")
         override_type, override_config = h3["optional"]["shot_count_override"]
         self.assertEqual(override_type, "INT")
         self.assertEqual(override_config["default"], 0)
         self.assertIn("native [Shot N]", override_config["tooltip"])
         self.assertIn("never connect a Project Master generation-lane count", override_config["tooltip"])
+
+    def test_ref2va_task_is_appended_after_the_legacy_widget_order(self) -> None:
+        h3 = self.nodes.DiffusionGemmaMiniMaxH3TargetProfile.INPUT_TYPES()
+        required_names = list(h3["required"])
+        legacy_names = [
+            "generation_mode",
+            "target_duration_seconds",
+            "audio_mode",
+            "audio_guidance",
+            "shot_count",
+            "custom_shot_count",
+            "dialogue_mode",
+            "dialogue_line_count",
+            "dialogue_guidance",
+            "negative_prompt_mode",
+            "negative_prompt_guidance",
+        ]
+        legacy_values = [
+            "ref2va",
+            0.0,
+            "auto_scene_audio",
+            "",
+            "auto",
+            12,
+            "auto",
+            2,
+            "",
+            "auto",
+            "",
+        ]
+        self.assertEqual(required_names[:-1], legacy_names)
+        self.assertEqual(required_names[-1], "ref2va_task")
+        restored = dict(zip(required_names, legacy_values))
+        self.assertEqual(restored["generation_mode"], "ref2va")
+        self.assertEqual(restored["target_duration_seconds"], 0.0)
+        self.assertEqual(restored["negative_prompt_guidance"], "")
+        self.assertNotIn("ref2va_task", restored)
+        self.assertEqual(h3["required"]["ref2va_task"][1]["default"], "standard")
 
         ideogram = self.nodes.DiffusionGemmaIdeogram4TargetProfile.INPUT_TYPES()
         self.assertEqual(
@@ -182,9 +229,19 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
                 negative_prompt_guidance="",
             )
 
-    def test_h3_image_profile_is_fixed_to_visual_ref2img(self) -> None:
+    def test_h3_image_profile_defaults_to_visual_ref2img_and_exposes_text_to_image(self) -> None:
         node = self.nodes.DiffusionGemmaMiniMaxH3ImageTargetProfile
-        self.assertEqual(node.INPUT_TYPES(), {"required": {}})
+        inputs = node.INPUT_TYPES()
+        self.assertEqual(list(inputs["required"]), ["image_task", "edit_type", "transfer_scope"])
+        self.assertEqual(
+            list(inputs["required"])[-3:],
+            ["image_task", "edit_type", "transfer_scope"],
+        )
+        self.assertEqual(inputs["required"]["image_task"][0], ["edit", "text_to_image"])
+        edit_types = inputs["required"]["edit_type"][0]
+        self.assertIn("character_swap", edit_types)
+        self.assertIn("face_swap", edit_types)
+        self.assertIn("custom", edit_types)
         config, payload_json = node().build()
         payload = json.loads(payload_json)
         self.assertEqual(config.target_profile, "minimax_h3")
@@ -196,6 +253,75 @@ class ModelTargetProfileNodeTests(unittest.TestCase):
         self.assertEqual(payload["minimax_h3_mode"], "ref2img")
         self.assertEqual(payload["audio_mode"], "visual_only")
         self.assertEqual(payload["negative_prompt_mode"], "empty")
+
+        text_to_image, text_to_image_json = node().build(image_task="text_to_image")
+        self.assertEqual(text_to_image.minimax_h3_mode, "t2i")
+        self.assertEqual(json.loads(text_to_image_json)["audio_mode"], "visual_only")
+
+    def test_shipped_h3_target_workflows_include_the_required_task_input(self) -> None:
+        gui_count = 0
+        api_count = 0
+
+        def visit(value, source):
+            nonlocal gui_count, api_count
+            if isinstance(value, dict):
+                if value.get("type") == "DiffusionGemmaMiniMaxH3TargetProfile":
+                    gui_count += 1
+                    widgets = value.get("widgets_values", [])
+                    self.assertGreaterEqual(len(widgets), 1, source)
+                    required_names = list(
+                        self.nodes.DiffusionGemmaMiniMaxH3TargetProfile.INPUT_TYPES()[
+                            "required"
+                        ]
+                    )
+                    task_position = required_names.index("ref2va_task")
+                    input_records = {
+                        item.get("name"): item for item in value.get("inputs", [])
+                    }
+                    task_index = sum(
+                        1
+                        for name in required_names[:task_position]
+                        if name not in input_records or "widget" in input_records[name]
+                    )
+                    self.assertGreater(len(widgets), task_index, source)
+                    self.assertEqual(widgets[task_index], "standard", source)
+                if value.get("class_type") == "DiffusionGemmaMiniMaxH3TargetProfile":
+                    api_count += 1
+                    api_inputs = value.get("inputs", {})
+                    self.assertEqual(api_inputs.get("ref2va_task"), "standard", source)
+                    required_names = list(
+                        self.nodes.DiffusionGemmaMiniMaxH3TargetProfile.INPUT_TYPES()[
+                            "required"
+                        ]
+                    )
+                    self.assertEqual(
+                        [name for name in api_inputs if name in required_names],
+                        required_names,
+                        source,
+                    )
+                for child in value.values():
+                    visit(child, source)
+            elif isinstance(value, list):
+                for child in value:
+                    visit(child, source)
+
+        for path in (ROOT / "examples").rglob("*.json"):
+            try:
+                workflow = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            visit(workflow, str(path.relative_to(ROOT)))
+
+        self.assertGreaterEqual(gui_count, 7)
+        self.assertGreaterEqual(api_count, 2)
+
+    def test_h3_task_inputs_are_documented(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        redesign = (ROOT / "docs" / "MiniMax_H3_Redesign.md").read_text(encoding="utf-8")
+        for field in ("ref2va_task", "image_task", "edit_type", "transfer_scope"):
+            with self.subTest(field=field):
+                self.assertIn(f"`{field}`", readme)
+                self.assertIn(f"`{field}`", redesign)
 
     def test_ideogram_node_has_visual_defaults_and_no_hidden_audio_request(self) -> None:
         config, payload_json = self.nodes.DiffusionGemmaIdeogram4TargetProfile().build(

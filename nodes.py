@@ -16611,6 +16611,10 @@ def _run_generation_packet(
         metadata = _attach_grounding_report(packet, report)
         return packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, metadata
     if guard.mode == "off":
+        legacy_kwargs: dict[str, Any] = {"node_id": node_id}
+        if ideogram_options is not None:
+            legacy_kwargs["backend_options"] = ideogram_options
+            legacy_kwargs["backend_results"] = ideogram_results
         result = _run_generation_packet_legacy(
             model_config,
             context,
@@ -16622,9 +16626,7 @@ def _run_generation_packet(
             creativity_mode,
             creative_strength,
             thinking_mode,
-            node_id=node_id,
-            backend_options=ideogram_options,
-            backend_results=ideogram_results,
+            **legacy_kwargs,
         )
         packet, raw_output, reasoning_text, fallback_reason, parse_valid, salvage_warning, _metadata = result
         decision = decide_grounding_guard(
@@ -18738,13 +18740,6 @@ class DiffusionGemmaMiniMaxH3TargetProfile:
                         "tooltip": "t2va writes text-to-audio-video prompts; fl2va anchors the first and last frames; ref2va writes the six-section full-reference prompt.",
                     },
                 ),
-                "ref2va_task": (
-                    list(_MINIMAX_H3_REF2VA_TASKS),
-                    {
-                        "default": "standard",
-                        "tooltip": "For Ref2VA, choose standard reference generation, full character replacement, face-only identity transfer, or a custom transfer scope. Other modes ignore this control.",
-                    },
-                ),
                 "target_duration_seconds": (
                     "FLOAT",
                     {
@@ -18821,6 +18816,13 @@ class DiffusionGemmaMiniMaxH3TargetProfile:
                         "default": "",
                         "multiline": True,
                         "tooltip": "Unwanted elements or behaviors to express as concise natural-language exclusions inside the H3 prompt, not as a separate negative prompt.",
+                    },
+                ),
+                "ref2va_task": (
+                    list(_MINIMAX_H3_REF2VA_TASKS),
+                    {
+                        "default": "standard",
+                        "tooltip": "For Ref2VA, choose standard reference generation, full character replacement, face-only identity transfer, or a custom transfer scope. Other modes ignore this control.",
                     },
                 ),
             },

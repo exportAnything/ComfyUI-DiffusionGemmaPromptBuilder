@@ -299,7 +299,9 @@ class IdeogramCopyRepairTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
     def test_legacy_dispatch_for_other_targets_optional_copy_and_nonjson_is_preserved(self):
-        for target in (self.nodes.TargetProfileConfig(target_profile='ltx'), self.nodes.TargetProfileConfig(target_profile='minimax_h3'),
+        # The ordinary MiniMax H3 path dispatches to native bounded authoring;
+        # this test is specifically for targets that still use the legacy route.
+        for target in (self.nodes.TargetProfileConfig(target_profile='ltx'),
                        self.target(''), self.nodes.TargetProfileConfig(target_profile='ideogram4', ideogram_exact_text='CLOSED', ideogram_json_output=False)):
             packet = self.packet()
             with patch.object(self.nodes, '_run_generation_packet_legacy', return_value=(packet, '', '', '', True, '', packet['metadata'])) as legacy, patch.object(self.nodes, '_maybe_unload'):
