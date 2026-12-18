@@ -1,0 +1,13 @@
+{
+  "schema": "diffusiongemma.minimax_h3_film_director_adversarial_case.v1",
+  "case_id": "guard_off_backend_options_leak",
+  "target_profile": "ltx",
+  "guard_mode": "off",
+  "expected": {
+    "outcome": "legacy_dispatch",
+    "legacy_kwargs_must_omit": [
+      "backend_options",
+      "backend_results"
+    ]
+  }
+}

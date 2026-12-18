@@ -1,0 +1,53 @@
+{
+  "schema": "diffusiongemma.minimax_h3_film_director_adversarial_case.v1",
+  "case_id": "film_director_shot_count_mismatch",
+  "slot_count": 3,
+  "slots": [
+    {
+      "id": "shot_000000000",
+      "start_frame": 0,
+      "end_frame": 192,
+      "duration_seconds": 8.0
+    },
+    {
+      "id": "shot_000000192",
+      "start_frame": 192,
+      "end_frame": 384,
+      "duration_seconds": 8.0
+    },
+    {
+      "id": "shot_000000384",
+      "start_frame": 384,
+      "end_frame": 576,
+      "duration_seconds": 8.0
+    }
+  ],
+  "references": [
+    {
+      "picture": 1,
+      "role": "one adult woman's identity and appearance"
+    }
+  ],
+  "plan": {
+    "concept": "A traveler crosses a rainy street.",
+    "visual_motifs": "One amber lantern remains visible.",
+    "shots": [
+      {
+        "slot_id": "shot_000000000",
+        "boundary": "cut",
+        "brief": "The traveler starts walking.",
+        "direction": "The traveler walks through the rain while the camera tracks beside her."
+      },
+      {
+        "slot_id": "shot_000000192",
+        "boundary": "continue",
+        "brief": "The traveler reaches the lantern.",
+        "direction": "She reaches a warm lantern as rain runs across the pavement."
+      }
+    ]
+  },
+  "expected": {
+    "outcome": "reject",
+    "error_fragment": "Return exactly 3 ordered Film Director shots."
+  }
+}

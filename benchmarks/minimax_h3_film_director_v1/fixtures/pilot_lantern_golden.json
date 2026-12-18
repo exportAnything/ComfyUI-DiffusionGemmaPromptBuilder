@@ -1,0 +1,65 @@
+{
+  "schema": "diffusiongemma.minimax_h3_film_director_golden_case.v1",
+  "case_id": "pilot_lantern_three_shot",
+  "source": {
+    "pilot_report_sha256": "12f61888ac3b5f772791b7349120f25b0eacf6e8035d35a8adc6d4af8ff9db38",
+    "film_plan_sha256": "29106949d979d38c8c9cda6ccd2b0454572d65882057aa969348c04ce13f75ee",
+    "plan_identity": "193a49c185270863b91b175c0fd0d72cccf3da42e6a965f5ae0aabac93f9ca34",
+    "request_identity": "6844e2a406279603c52cae61e1fdaa66c613c1b54308bcf50389f636fb54dcfa",
+    "approved": false,
+    "video_rendered": false,
+    "reference_sha256": "079310d3605bc666257de078b9b62a9c00d2943a46c21988d7feeb06efc85b64",
+    "audio_waveform_sha256": "f383c7e97612c7b3997c65a251f1767d35d56fcc17750cea111f7eae04bd1623"
+  },
+  "brief": "A woman walks along a quiet city sidewalk at night, notices a warm paper lantern resting beside the fence, lifts it carefully, and watches its light settle across the wet pavement. Keep the story intimate, visually grounded, and resolved in three connected shots.",
+  "concept": "A woman walks along a night city sidewalk and stops to pick up a glowing lantern, illuminating the dark pavement.",
+  "visual_motifs": "The warm amber glow of the paper lantern contrasting against the cool, dark city night environment.",
+  "references": [
+    {
+      "picture": 1,
+      "role": "adult woman's identity and appearance: long curly brown hair, red-tinted glasses, black cropped top, red-and-black patterned skirt; preserve her face, hair, clothing, proportions, and mature appearance",
+      "sha256": "079310d3605bc666257de078b9b62a9c00d2943a46c21988d7feeb06efc85b64"
+    }
+  ],
+  "duration_seconds": 24.0,
+  "fps": 24,
+  "shot_count": 3,
+  "shots": [
+    {
+      "id": "shot_000000000",
+      "start_frame": 0,
+      "end_frame": 192,
+      "boundary": "cut",
+      "brief": "The woman walks down the sidewalk and spots a lantern by the fence.",
+      "prompt_format": "minimax_h3_ref2va",
+      "prompt": "subject_definitions:\n<Picture 1>: adult woman's identity and appearance: long curly brown hair, red-tinted glasses, black cropped top, red-and-black patterned skirt; preserve her face, hair, clothing, proportions, and mature appearance. Use this source only for its assigned visual role; its pose and composition are not frame locks.\n<Audio 1>: approved soundtrack excerpt; audible content and timing authority.\n\nsummary:\n[reference generation + audio reference] A woman walks along a night city sidewalk and stops to pick up a glowing lantern, illuminating the dark pavement. Visual continuity motif: The warm amber glow of the paper lantern contrasting against the cool, dark city night environment..\n\nretention_analysis:\n<Picture 1>: fully_preserved - retain the visible traits assigned to this reference role without importing unrelated source content.\n<Audio 1>: fully_copy - retain the approved excerpt without inventing lyrics, dialogue, or replacement source audio.\n\ndetailed_description:\n[Shot 1] The woman with long curly brown hair and red-tinted glasses walks along the dark city sidewalk under streetlights. She slows her pace in a medium shot as she notices a warm glowing paper lantern resting against the metal mesh fence.\n\noverall_soundscape:\nKeep synchronized sounds attached to visible causes. Use <Audio 1> as the only approved source for audible content; add no dialogue or unrelated source audio.\n\nnon_diegetic_music:\nRetain only music already present in the approved <Audio 1>; add no replacement or invented score."
+    },
+    {
+      "id": "shot_000000192",
+      "start_frame": 192,
+      "end_frame": 384,
+      "boundary": "continue",
+      "brief": "She stops and carefully picks up the warm paper lantern.",
+      "prompt_format": "minimax_h3_ref2va",
+      "prompt": "subject_definitions:\n<Picture 1>: adult woman's identity and appearance: long curly brown hair, red-tinted glasses, black cropped top, red-and-black patterned skirt; preserve her face, hair, clothing, proportions, and mature appearance. Use this source only for its assigned visual role; its pose and composition are not frame locks.\n<Audio 1>: approved soundtrack excerpt; audible content and timing authority.\n\nsummary:\n[reference generation + audio reference] A woman walks along a night city sidewalk and stops to pick up a glowing lantern, illuminating the dark pavement. Visual continuity motif: The warm amber glow of the paper lantern contrasting against the cool, dark city night environment..\n\nretention_analysis:\n<Picture 1>: fully_preserved - retain the visible traits assigned to this reference role without importing unrelated source content.\n<Audio 1>: fully_copy - retain the approved excerpt without inventing lyrics, dialogue, or replacement source audio.\n\ndetailed_description:\n[Shot 1] Continuing from her walk, she stops and reaches down to gently lift the glowing paper lantern from the ground. The camera moves in closer as the warm amber light from the lantern reflects onto her face and patterned skirt.\n\noverall_soundscape:\nKeep synchronized sounds attached to visible causes. Use <Audio 1> as the only approved source for audible content; add no dialogue or unrelated source audio.\n\nnon_diegetic_music:\nRetain only music already present in the approved <Audio 1>; add no replacement or invented score."
+    },
+    {
+      "id": "shot_000000384",
+      "start_frame": 384,
+      "end_frame": 576,
+      "boundary": "continue",
+      "brief": "She holds the lantern up as the light spills over the wet pavement.",
+      "prompt_format": "minimax_h3_ref2va",
+      "prompt": "subject_definitions:\n<Picture 1>: adult woman's identity and appearance: long curly brown hair, red-tinted glasses, black cropped top, red-and-black patterned skirt; preserve her face, hair, clothing, proportions, and mature appearance. Use this source only for its assigned visual role; its pose and composition are not frame locks.\n<Audio 1>: approved soundtrack excerpt; audible content and timing authority.\n\nsummary:\n[reference generation + audio reference] A woman walks along a night city sidewalk and stops to pick up a glowing lantern, illuminating the dark pavement. Visual continuity motif: The warm amber glow of the paper lantern contrasting against the cool, dark city night environment..\n\nretention_analysis:\n<Picture 1>: fully_preserved - retain the visible traits assigned to this reference role without importing unrelated source content.\n<Audio 1>: fully_copy - retain the approved excerpt without inventing lyrics, dialogue, or replacement source audio.\n\ndetailed_description:\n[Shot 1] She holds the lantern slightly high, looking down as the warm light settles across the wet, dark pavement. The camera pans down to show the shimmering reflection of golden light on the ground as she stands.\n\noverall_soundscape:\nKeep synchronized sounds attached to visible causes. Use <Audio 1> as the only approved source for audible content; add no dialogue or unrelated source audio.\n\nnon_diegetic_music:\nRetain only music already present in the approved <Audio 1>; add no replacement or invented score."
+    }
+  ],
+  "runtime": {
+    "result": "completed",
+    "director_model_calls": 1,
+    "queue_wall_seconds": 133.085,
+    "film_director_node_seconds": 130.45806599999196,
+    "modelopt_bridge_load_seconds": 50.35,
+    "sequence_compile_passed": true,
+    "sequence_compile_shots": 3
+  }
+}

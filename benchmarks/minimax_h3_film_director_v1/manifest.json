@@ -1,0 +1,41 @@
+{
+  "schema": "diffusiongemma.minimax_h3_film_director_corpus.v1",
+  "name": "MiniMax H3 Film Director Golden and Adversarial Corpus v1",
+  "measurement_scope": "One local plan-only pilot plus deterministic offline contract cases; not a comparison against a pre-redesign path.",
+  "pilot": {
+    "report_sha256": "12f61888ac3b5f772791b7349120f25b0eacf6e8035d35a8adc6d4af8ff9db38",
+    "film_plan_sha256": "29106949d979d38c8c9cda6ccd2b0454572d65882057aa969348c04ce13f75ee",
+    "failed_plan_sha256": "c02c8c5acd951f32075269d1b5106715aa4dfa88abc45b5254266f0ad40ec11e"
+  },
+  "cases": [
+    {
+      "id": "pilot_lantern_three_shot",
+      "kind": "golden",
+      "fixture": "fixtures/pilot_lantern_golden.json"
+    },
+    {
+      "id": "model_authored_native_h3_sections",
+      "kind": "adversarial",
+      "fixture": "fixtures/model_authored_h3_sections.json",
+      "regression": "host compiles the six native H3 sections"
+    },
+    {
+      "id": "film_director_shot_count_mismatch",
+      "kind": "adversarial",
+      "fixture": "fixtures/shot_count_mismatch.json",
+      "regression": "reject exactly-count mismatch before plan compilation"
+    },
+    {
+      "id": "ref2va_subject_usage_overrun",
+      "kind": "adversarial",
+      "fixture": "fixtures/subject_usage_overrun.json",
+      "regression": "subject count and use must match the ordered reference contract"
+    },
+    {
+      "id": "guard_off_backend_options_leak",
+      "kind": "adversarial",
+      "fixture": "fixtures/backend_options_leak.json",
+      "regression": "guard-off legacy dispatch omits null backend option kwargs"
+    }
+  ]
+}

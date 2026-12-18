@@ -1,0 +1,17 @@
+{
+  "schema": "diffusiongemma.minimax_h3_film_director_adversarial_case.v1",
+  "case_id": "ref2va_subject_usage_overrun",
+  "prompt": "subject_definitions:\n<Subject 1>: A runner in a dark rain jacket and silver shoes, <Picture 1>.\n<Subject 2>: A cyclist in a red helmet, <Picture 1>.\n<Picture 1>: One adult runner identity reference.\n<Audio 1>: Approved rain and music excerpt.\n\nsummary:\n[reference generation + audio reference] A runner completes a short lap in the rain.\n\nretention_analysis:\n<Subject 1>: fully_preserved - retain the dark jacket, silver shoes, and body proportions.\n<Picture 1>: fully_preserved - retain the visible identity traits assigned to this reference.\n<Audio 1>: fully_copy - retain the approved excerpt without replacement.\n\ndetailed_description:\nNaturalistic sports cinematography uses cool rain-muted color and soft stadium light. [Shot 1] The runner <Subject 1> starts at the wet track edge as the camera tracks beside him. [Shot 2] At 00:10.000, the runner <Subject 1> stops beneath the finish light.\n\noverall_soundscape:\nRain and measured footfalls surround the track; retain the approved audio excerpt.\n\nnon_diegetic_music:\nN/A",
+  "reference_manifest": "<Picture 1>: One adult runner identity reference.",
+  "expected_subject_count": 1,
+  "duration_seconds": 20,
+  "brief": "Create two shots of a runner completing a lap.",
+  "expected": {
+    "outcome": "reject",
+    "reasons": [
+      "minimax_h3_ref_subject_count_mismatch",
+      "minimax_h3_ref_subject_usage_invalid"
+    ],
+    "unused_subject": "<Subject 2>"
+  }
+}

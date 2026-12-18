@@ -1,0 +1,14 @@
+{
+  "schema": "diffusiongemma.minimax_h3_film_director_adversarial_case.v1",
+  "case_id": "model_authored_native_h3_sections",
+  "source": {
+    "failed_plan_sha256": "c02c8c5acd951f32075269d1b5106715aa4dfa88abc45b5254266f0ad40ec11e",
+    "attempt": 1,
+    "error": "Each planned generation window needs exactly one opening [Shot 1] in detailed_description."
+  },
+  "direction": "subject_definitions: \n<Picture 1>: adult woman with long curly brown hair, red-tinted glasses, black cropped top, and red-and-black patterned skirt; serves as the primary subject.\n\nsummary: The woman is walking toward the camera on a wet city sidewalk at night with city lights in the background.\n\nretention_analysis: Maintains the woman's specific identity, hair texture, and attire from <Picture 1>.\n\ndetailed_description: Medium shot. The woman from <Picture 1> walks steadily toward the camera on a dark sidewalk. To her left are parked cars with glowing headlights; to her right is a dark metal fence. The pavement is damp and reflecting neon street signs.\n\noverall_soundscape: Distant city traffic, the rhythmic sound of heels on wet pavement.\n\non_diegetic_music: <Audio 1>",
+  "expected": {
+    "outcome": "reject",
+    "error_fragment": "must not contain native H3 section headings"
+  }
+}

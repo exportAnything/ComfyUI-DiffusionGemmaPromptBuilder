@@ -515,6 +515,13 @@ def _film_director_slots(total_frames, shot_count=3):
 def _film_native_ref2va_prompt(direction, references, concept, visual_motifs):
     if not isinstance(direction, str) or not direction.strip():
         raise ValueError("Every Film Director shot needs one concise visual direction.")
+    if re.search(
+        r"(?im)^\s*(?:subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)\s*:",
+        direction,
+    ):
+        raise ValueError(
+            "Film Director directions must not contain native H3 section headings; the host compiles those fields."
+        )
     direction = " ".join(direction.split())
     if len(direction) > 1400 or re.search(r"\[Shot\s+\d+\]|<Picture\s+\d+\s*>|<Subject\s+\d+\s*>", direction, flags=re.IGNORECASE):
         raise ValueError("Shot directions must be concise prose without native H3 labels; the host adds those labels deterministically.")
