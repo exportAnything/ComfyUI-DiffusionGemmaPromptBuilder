@@ -16,7 +16,7 @@ class PackageMetadataTests(unittest.TestCase):
         )
 
     def test_registry_identity_and_release_version_are_current(self) -> None:
-        self.assertEqual(self.metadata["project"]["version"], "0.2.0")
+        self.assertEqual(self.metadata["project"]["version"], "0.3.0")
         self.assertEqual(self.metadata["tool"]["comfy"]["PublisherId"], "exportanything")
 
     def test_registry_compatibility_starts_at_the_tested_baseline(self) -> None:
